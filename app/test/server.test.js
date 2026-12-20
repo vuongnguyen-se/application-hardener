@@ -3,7 +3,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const net = require('node:net');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
 const { createServer } = require('../server');
+
+const SERVER_PATH = path.resolve(__dirname, '../server.js');
 
 const TEST_TOKEN = 'test-secret-token-0123456789abcdef';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -302,33 +307,66 @@ test('server configures required HTTP timeouts', async () => {
   });
 });
 
-test('R2: aborted authenticated POST does not double-write or log request_error', async () => {
+test('R2/T10: aborted authenticated POST after first chunk leaves state clean and health 200', { timeout: 3000 }, async () => {
   const logged = [];
   const origError = console.error;
   console.error = (...args) => logged.push(args.join(' '));
   try {
-    await withServer({ token: TEST_TOKEN, trustProxy: true }, async ({ baseUrl, port }) => {
+    await withServer({ token: TEST_TOKEN, trustProxy: true }, async ({ baseUrl, port, server }) => {
       const before = await (await fetch(`${baseUrl}/api/items`)).json();
 
-      await new Promise((resolve) => {
-        const req = http.request({
-          hostname: '127.0.0.1',
-          port,
-          path: '/api/items',
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Content-Length': '100',
-            Authorization: `Bearer ${TEST_TOKEN}`,
-          },
-        });
-        req.on('error', () => resolve());
-        req.write('{"title":"par');
-        setTimeout(() => {
-          req.destroy(new Error('client abort'));
-          setTimeout(resolve, 50);
-        }, 20);
+      let intentionalAbort = false;
+      let serverSawChunkResolve;
+      let serverClosedResolve;
+      const serverSawChunk = new Promise((resolve) => {
+        serverSawChunkResolve = resolve;
       });
+      const serverRequestClosed = new Promise((resolve) => {
+        serverClosedResolve = resolve;
+      });
+
+      const onRequest = (req) => {
+        if (req.method === 'POST' && req.url === '/api/items') {
+          req.once('data', () => serverSawChunkResolve());
+          req.once('close', () => serverClosedResolve());
+        }
+      };
+      server.on('request', onRequest);
+
+      try {
+        await new Promise((resolve, reject) => {
+          const req = http.request({
+            hostname: '127.0.0.1',
+            port,
+            path: '/api/items',
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Content-Length': '100',
+              Authorization: `Bearer ${TEST_TOKEN}`,
+            },
+          });
+          req.on('error', (err) => {
+            if (!intentionalAbort) {
+              reject(new Error(`unexpected client error before abort: ${err.message}`));
+              return;
+            }
+            resolve();
+          });
+          req.write('{"title":"par');
+
+          serverSawChunk.then(() => {
+            intentionalAbort = true;
+            req.destroy(new Error('client abort'));
+          });
+        });
+
+        await serverRequestClosed;
+        // Let any pending catch block microtasks settle before inspecting logs.
+        await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        server.removeListener('request', onRequest);
+      }
 
       const after = await (await fetch(`${baseUrl}/api/items`)).json();
       assert.deepEqual(after.items, before.items);
@@ -336,6 +374,18 @@ test('R2: aborted authenticated POST does not double-write or log request_error'
       const health = await fetch(`${baseUrl}/api/health`);
       assert.equal(health.status, 200);
       assert.equal(logged.length, 0, `unexpected error logs: ${logged.join('; ')}`);
+
+      const validRes = await fetch(`${baseUrl}/api/items`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({ title: 'after abort' }),
+      });
+      const validBody = await validRes.json();
+      assert.equal(validRes.status, 201);
+      assert.equal(validBody.item.id, 3);
     });
   } finally {
     console.error = origError;
@@ -577,11 +627,22 @@ test('T3: 10 concurrent valid POSTs all succeed with unique IDs', async () => {
   });
 });
 
-test('T4: server.close drains in-flight POST and refuses new connections', async () => {
+test('T4: server.close drains in-flight POST and refuses new connections', { timeout: 3000 }, async () => {
   const server = createServer({ token: TEST_TOKEN, trustProxy: true });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
 
+  let serverSawChunkResolve;
+  const serverSawChunk = new Promise((resolve) => {
+    serverSawChunkResolve = resolve;
+  });
+  server.on('request', (req) => {
+    if (req.method === 'POST' && req.url === '/api/items') {
+      req.once('data', () => serverSawChunkResolve());
+    }
+  });
+
+  const body = JSON.stringify({ title: 'draining' });
   let closing;
   const inFlight = new Promise((resolve, reject) => {
     const req = http.request({
@@ -591,7 +652,7 @@ test('T4: server.close drains in-flight POST and refuses new connections', async
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength('{"title":"draining"}'),
+        'Content-Length': Buffer.byteLength(body),
         Authorization: `Bearer ${TEST_TOKEN}`,
       },
     });
@@ -603,21 +664,279 @@ test('T4: server.close drains in-flight POST and refuses new connections', async
       incoming.on('end', () => resolve({ status: incoming.statusCode, body: JSON.parse(data) }));
     });
     req.on('error', reject);
-    req.write('{"title":"drain');
+    req.write(body.slice(0, 12));
 
-    setTimeout(() => {
+    serverSawChunk.then(() => {
       closing = new Promise((closeResolve) => server.close(closeResolve));
       fetch(`http://127.0.0.1:${port}/api/health`).then(
         () => reject(new Error('expected new connection to be refused after server.close')),
         () => {
-          req.end('ing"}');
+          req.end(body.slice(12));
         }
       );
-    }, 30);
+    });
   });
 
   const result = await inFlight;
   await closing;
   assert.equal(result.status, 201);
   assert.equal(result.body.item.title, 'draining');
+});
+
+function parseHttpResponses(buffer) {
+  const responses = [];
+  let offset = 0;
+  while (offset < buffer.length) {
+    const headerEnd = buffer.indexOf('\r\n\r\n', offset);
+    if (headerEnd === -1) break;
+    const headerText = buffer.subarray(offset, headerEnd).toString('latin1');
+    const lines = headerText.split('\r\n');
+    const statusMatch = /^HTTP\/1\.\d (\d{3})/.exec(lines[0]);
+    assert.ok(statusMatch, `invalid status line: ${lines[0]}`);
+    let contentLength = 0;
+    for (const line of lines.slice(1)) {
+      const idx = line.indexOf(':');
+      if (idx === -1) continue;
+      if (line.slice(0, idx).trim().toLowerCase() === 'content-length') {
+        contentLength = Number(line.slice(idx + 1).trim());
+      }
+    }
+    const bodyStart = headerEnd + 4;
+    const bodyEnd = bodyStart + contentLength;
+    assert.ok(bodyEnd <= buffer.length, 'truncated HTTP response body');
+    responses.push({
+      status: Number(statusMatch[1]),
+      body: JSON.parse(buffer.subarray(bodyStart, bodyEnd).toString('utf8')),
+    });
+    offset = bodyEnd;
+  }
+  assert.equal(offset, buffer.length, 'unexpected trailing bytes after HTTP responses');
+  return responses;
+}
+
+test('R5/T5: pipelined POSTs on one socket both complete in order during server.close', { timeout: 3000 }, async () => {
+  const server = createServer({ token: TEST_TOKEN, trustProxy: true });
+  let reqCount = 0;
+  let closing;
+
+  server.on('request', () => {
+    reqCount += 1;
+    if (reqCount === 2) {
+      closing = new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  const body1 = JSON.stringify({ title: 'one' });
+  const body2 = JSON.stringify({ title: 'two' });
+  const rawRequests =
+    `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body1)}\r\n\r\n${body1}` +
+    `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body2)}\r\n\r\n${body2}`;
+
+  const rawResponse = await new Promise((resolve, reject) => {
+    const chunks = [];
+    const socket = net.createConnection({ host: '127.0.0.1', port }, () => {
+      socket.write(rawRequests);
+    });
+    socket.on('data', (chunk) => chunks.push(chunk));
+    socket.on('error', reject);
+    socket.on('end', () => resolve(Buffer.concat(chunks)));
+  });
+
+  await closing;
+  assert.equal(reqCount, 2);
+
+  const responses = parseHttpResponses(rawResponse);
+  assert.equal(responses.length, 2);
+  assert.equal(responses[0].status, 201);
+  assert.equal(responses[1].status, 201);
+  assert.equal(responses[0].body.item.title, 'one');
+  assert.equal(responses[1].body.item.title, 'two');
+  assert.notEqual(responses[0].body.item.id, responses[1].body.item.id);
+});
+
+test('T9: multi-byte Vietnamese and emoji title split across UTF-8 byte boundary returns 201', { timeout: 3000 }, async () => {
+  await withServer({ token: TEST_TOKEN, trustProxy: true }, async ({ port }) => {
+    const title = 'Ti\u1ebfng Vi\u1ec7t \u{1F600}';
+    const payload = Buffer.from(JSON.stringify({ title }), 'utf8');
+    // Split right inside the 4-byte UTF-8 sequence of the emoji.
+    const splitAt = payload.indexOf(Buffer.from('\u{1F600}', 'utf8')) + 2;
+    assert.ok(splitAt > 2 && splitAt < payload.length);
+
+    const result = await new Promise((resolve, reject) => {
+      const req = http.request({
+        hostname: '127.0.0.1',
+        port,
+        path: '/api/items',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': payload.length,
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+      });
+      req.on('response', (incoming) => {
+        const chunks = [];
+        incoming.on('data', (chunk) => chunks.push(chunk));
+        incoming.on('end', () => {
+          resolve({
+            status: incoming.statusCode,
+            body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+          });
+        });
+      });
+      req.on('error', reject);
+      req.write(payload.subarray(0, splitAt));
+      req.end(payload.subarray(splitAt));
+    });
+
+    assert.equal(result.status, 201);
+    assert.equal(result.body.item.title, title);
+  });
+});
+
+function spawnAppProcess() {
+  const child = spawn(process.execPath, [SERVER_PATH], {
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: '0',
+      API_TOKEN: TEST_TOKEN,
+      TRUST_PROXY: '1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let stdout = '';
+  let stderr = '';
+  let listeningResolve;
+  let shutdownResolve;
+  const listening = new Promise((resolve) => {
+    listeningResolve = resolve;
+  });
+  const shutdownLogged = new Promise((resolve) => {
+    shutdownResolve = resolve;
+  });
+
+  child.stdout.on('data', (chunk) => {
+    stdout += chunk.toString('utf8');
+    for (const line of stdout.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const entry = JSON.parse(trimmed);
+        if (entry.msg === 'aegis app listening') {
+          listeningResolve(entry.port);
+        }
+        if (entry.msg === 'shutting down') {
+          shutdownResolve();
+        }
+      } catch {
+        // Ignore partial JSON lines until the next chunk arrives.
+      }
+    }
+  });
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk.toString('utf8');
+  });
+
+  const exited = new Promise((resolve) => {
+    child.on('exit', (code, signal) => resolve({ code, signal, stdout, stderr }));
+  });
+
+  return { child, listening, shutdownLogged, exited };
+}
+
+test('T6: SIGTERM drains in-flight POST, refuses new TCP connection, and exits 0', {
+  skip: process.platform === 'win32' ? 'POSIX SIGTERM requires Linux/Unix' : false,
+  timeout: 7000,
+}, async (t) => {
+  const proc = spawnAppProcess();
+  const port = await proc.listening;
+  const body = JSON.stringify({ title: 'sigterm-drain' });
+
+  const responsePromise = new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      path: '/api/items',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body),
+        Authorization: `Bearer ${TEST_TOKEN}`,
+      },
+    });
+    req.on('response', (incoming) => {
+      const chunks = [];
+      incoming.on('data', (chunk) => chunks.push(chunk));
+      incoming.on('end', () => {
+        resolve({
+          status: incoming.statusCode,
+          body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+        });
+      });
+    });
+    req.on('error', reject);
+    req.write(body.slice(0, 12));
+
+    setImmediate(() => {
+      const sentAt = Date.now();
+      proc.child.kill('SIGTERM');
+      proc.shutdownLogged.then(() => {
+        const probe = net.createConnection({ host: '127.0.0.1', port });
+        probe.on('connect', () => {
+          probe.destroy();
+          reject(new Error('expected new TCP connection to be refused during shutdown'));
+        });
+        probe.on('error', () => {
+          req.end(body.slice(12));
+          proc.exited.then((exitInfo) => {
+            t.diagnostic(`T6 exit=${exitInfo.code} elapsed_ms=${Date.now() - sentAt}`);
+          });
+        });
+      });
+    });
+  });
+
+  const [res, exitInfo] = await Promise.all([responsePromise, proc.exited]);
+  assert.equal(res.status, 201);
+  assert.equal(res.body.item.title, 'sigterm-drain');
+  assert.equal(exitInfo.code, 0);
+  assert.equal(exitInfo.signal, null);
+});
+
+test('T7: SIGTERM exits 1 after ~5s when in-flight POST never completes', {
+  skip: process.platform === 'win32' ? 'POSIX SIGTERM requires Linux/Unix' : false,
+  timeout: 10_000,
+}, async (t) => {
+  const proc = spawnAppProcess();
+  const port = await proc.listening;
+  const socket = net.createConnection({ host: '127.0.0.1', port });
+
+  try {
+    await new Promise((resolve, reject) => {
+      socket.once('connect', resolve);
+      socket.once('error', reject);
+    });
+    socket.on('error', () => {});
+    socket.write(
+      `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"title":"stalled`
+    );
+
+    const sentAt = Date.now();
+    await new Promise((resolve) => setImmediate(resolve));
+    proc.child.kill('SIGTERM');
+    await proc.shutdownLogged;
+    const exitInfo = await proc.exited;
+    const elapsedMs = Date.now() - sentAt;
+
+    t.diagnostic(`T7 exit=${exitInfo.code} elapsed_ms=${elapsedMs}`);
+    assert.equal(exitInfo.code, 1);
+    assert.ok(elapsedMs >= 4500 && elapsedMs < 8000, `unexpected shutdown time: ${elapsedMs}ms`);
+  } finally {
+    socket.destroy();
+  }
 });

@@ -142,9 +142,6 @@ function sendJson(res, status, body, requestId, extraHeaders = {}, onFinish = nu
     'X-Request-ID': requestId,
     ...extraHeaders,
   };
-  if (res.socket?.server && !res.socket.server.listening && !('Connection' in extraHeaders)) {
-    headers.Connection = 'close';
-  }
   if (typeof onFinish === 'function') {
     res.once('finish', onFinish);
   }
@@ -168,8 +165,32 @@ function createServer({ token = '', trustProxy = false } = {}) {
     '/api/whoami': ['GET'],
   };
 
+  // Track active requests per socket so shutdown closes a socket only after its final response.
+  const inFlightBySocket = new Map();
+
   const server = http.createServer(async (req, res) => {
     const requestId = resolveRequestId(req);
+    const socket = req.socket;
+
+    if (socket) {
+      inFlightBySocket.set(socket, (inFlightBySocket.get(socket) || 0) + 1);
+      let released = false;
+      const releaseSocket = () => {
+        if (released) return;
+        released = true;
+        const remaining = (inFlightBySocket.get(socket) || 1) - 1;
+        if (remaining <= 0) {
+          inFlightBySocket.delete(socket);
+          if (!server.listening && !socket.destroyed) {
+            socket.end();
+          }
+        } else {
+          inFlightBySocket.set(socket, remaining);
+        }
+      };
+      res.once('finish', releaseSocket);
+      res.once('close', releaseSocket);
+    }
 
     // Prevent unhandled stream errors outside readBody without double-writing responses.
     req.on('error', () => {});
@@ -322,7 +343,8 @@ if (require.main === module) {
   const server = createServer({ token, trustProxy });
 
   server.listen(port, host, () => {
-    console.log(JSON.stringify({ msg: 'aegis app listening', host, port, trustProxy }));
+    const boundPort = server.address()?.port ?? port;
+    console.log(JSON.stringify({ msg: 'aegis app listening', host, port: boundPort, trustProxy }));
   });
 
   function shutdown(signal) {
