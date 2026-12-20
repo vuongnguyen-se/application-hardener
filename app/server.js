@@ -150,7 +150,7 @@ function sendJson(res, status, body, requestId, extraHeaders = {}, onFinish = nu
   return true;
 }
 
-function createServer({ token = '', trustProxy = false } = {}) {
+function createServer({ token = '', trustProxy = false, _inFlightBySocket = null } = {}) {
   const startedAt = Date.now();
   const isTrustProxy = Boolean(trustProxy);
   const items = [
@@ -166,22 +166,25 @@ function createServer({ token = '', trustProxy = false } = {}) {
   };
 
   // Track active requests per socket so shutdown closes a socket only after its final response.
-  const inFlightBySocket = new Map();
+  const inFlightBySocket = _inFlightBySocket || new Map();
 
   const server = http.createServer(async (req, res) => {
     const requestId = resolveRequestId(req);
     const socket = req.socket;
 
-    if (socket) {
+    if (socket && !socket.destroyed) {
       inFlightBySocket.set(socket, (inFlightBySocket.get(socket) || 0) + 1);
       let released = false;
       const releaseSocket = () => {
         if (released) return;
         released = true;
-        const remaining = (inFlightBySocket.get(socket) || 1) - 1;
+        if (!inFlightBySocket.has(socket)) {
+          return;
+        }
+        const remaining = inFlightBySocket.get(socket) - 1;
         if (remaining <= 0) {
           inFlightBySocket.delete(socket);
-          if (!server.listening && !socket.destroyed) {
+          if (!server.listening && !socket.destroyed && !socket.writableEnded) {
             socket.end();
           }
         } else {
@@ -325,6 +328,13 @@ function createServer({ token = '', trustProxy = false } = {}) {
         sendJson(res, 500, { error: 'internal_error' }, requestId);
       }
     }
+  });
+
+  server.on('connection', (socket) => {
+    // Delete once per socket on close so abrupt disconnects never leak Map entries.
+    socket.once('close', () => {
+      inFlightBySocket.delete(socket);
+    });
   });
 
   server.headersTimeout = 10_000;

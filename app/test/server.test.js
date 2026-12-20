@@ -6,9 +6,37 @@ const http = require('node:http');
 const net = require('node:net');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { performance } = require('node:perf_hooks');
 const { createServer } = require('../server');
 
 const SERVER_PATH = path.resolve(__dirname, '../server.js');
+// Inline ESM --import hook avoids node --test treating a helper file under test/ as a test suite.
+const IPC_HOOK_SOURCE = `
+import http from 'node:http';
+const originalCreateServer = http.createServer;
+http.createServer = function patchedCreateServer(...args) {
+  const server = originalCreateServer.apply(this, args);
+  server.on('request', (req) => {
+    if (req.method !== 'POST' || req.url !== '/api/items') return;
+    const contentLength = Number(req.headers['content-length']);
+    let bytes = 0;
+    let notified = false;
+    const onData = (chunk) => {
+      bytes += chunk.length;
+      if (!notified && bytes > 0 && Number.isFinite(contentLength) && bytes < contentLength) {
+        notified = true;
+        req.removeListener('data', onData);
+        if (typeof process.send === 'function') {
+          process.send({ type: 'partial_body', path: req.url, bytes, contentLength });
+        }
+      }
+    };
+    req.on('data', onData);
+  });
+  return server;
+};
+`;
+const IPC_HOOK_URL = `data:text/javascript;base64,${Buffer.from(IPC_HOOK_SOURCE, 'utf8').toString('base64')}`;
 
 const TEST_TOKEN = 'test-secret-token-0123456789abcdef';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -757,48 +785,98 @@ test('R5/T5: pipelined POSTs on one socket both complete in order during server.
   assert.notEqual(responses[0].body.item.id, responses[1].body.item.id);
 });
 
-test('T9: multi-byte Vietnamese and emoji title split across UTF-8 byte boundary returns 201', { timeout: 3000 }, async () => {
-  await withServer({ token: TEST_TOKEN, trustProxy: true }, async ({ port }) => {
+test('T9/T13: multi-byte Vietnamese and emoji title split across UTF-8 byte boundary returns 201', { timeout: 3000 }, async (t) => {
+  await withServer({ token: TEST_TOKEN, trustProxy: true }, async ({ port, server }) => {
     const title = 'Ti\u1ebfng Vi\u1ec7t \u{1F600}';
     const payload = Buffer.from(JSON.stringify({ title }), 'utf8');
     // Split right inside the 4-byte UTF-8 sequence of the emoji.
-    const splitAt = payload.indexOf(Buffer.from('\u{1F600}', 'utf8')) + 2;
-    assert.ok(splitAt > 2 && splitAt < payload.length);
+    const emojiOffset = payload.indexOf(Buffer.from('\u{1F600}', 'utf8'));
+    const splitAt = emojiOffset + 2;
+    assert.ok(emojiOffset > 0 && splitAt < payload.length);
 
-    const result = await new Promise((resolve, reject) => {
-      const req = http.request({
-        hostname: '127.0.0.1',
-        port,
-        path: '/api/items',
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': payload.length,
-          Authorization: `Bearer ${TEST_TOKEN}`,
-        },
-      });
-      req.on('response', (incoming) => {
-        const chunks = [];
-        incoming.on('data', (chunk) => chunks.push(chunk));
-        incoming.on('end', () => {
-          resolve({
-            status: incoming.statusCode,
-            body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
-          });
-        });
-      });
-      req.on('error', reject);
-      req.write(payload.subarray(0, splitAt));
-      req.end(payload.subarray(splitAt));
+    const receivedChunks = [];
+    const boundaries = [];
+    let totalBytes = 0;
+    let timer;
+    let firstPartResolve;
+    let firstPartReject;
+    const firstPartArrived = new Promise((resolve, reject) => {
+      firstPartResolve = resolve;
+      firstPartReject = reject;
     });
 
-    assert.equal(result.status, 201);
-    assert.equal(result.body.item.title, title);
+    const onRequest = (req) => {
+      if (req.method !== 'POST' || req.url !== '/api/items') {
+        return;
+      }
+      req.on('data', (chunk) => {
+        receivedChunks.push(Buffer.from(chunk));
+        totalBytes += chunk.length;
+        boundaries.push(totalBytes);
+        if (totalBytes === splitAt) {
+          firstPartResolve();
+        }
+      });
+    };
+    server.on('request', onRequest);
+
+    try {
+      timer = setTimeout(() => {
+        firstPartReject(new Error(`timed out waiting for server to receive ${splitAt} bytes (got ${totalBytes})`));
+      }, 2000);
+
+      const result = await new Promise((resolve, reject) => {
+        const req = http.request({
+          hostname: '127.0.0.1',
+          port,
+          path: '/api/items',
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': payload.length,
+            Authorization: `Bearer ${TEST_TOKEN}`,
+          },
+        });
+        req.on('response', (incoming) => {
+          const chunks = [];
+          incoming.on('data', (chunk) => chunks.push(chunk));
+          incoming.on('end', () => {
+            resolve({
+              status: incoming.statusCode,
+              body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+            });
+          });
+        });
+        req.on('error', reject);
+        req.write(payload.subarray(0, splitAt));
+        firstPartArrived.then(() => {
+          req.end(payload.subarray(splitAt));
+        }, (err) => {
+          req.destroy(err);
+          reject(err);
+        });
+      });
+
+      const chunkLengths = receivedChunks.map((chunk) => chunk.length);
+      t.diagnostic(`T9/T13 chunks=${JSON.stringify(chunkLengths)} splitAt=${splitAt} emojiOffset=${emojiOffset}`);
+
+      assert.ok(receivedChunks.length >= 2, `expected at least 2 reads, got ${chunkLengths.length}`);
+      assert.ok(boundaries.includes(splitAt), `expected boundary at byte ${splitAt}, got ${JSON.stringify(boundaries)}`);
+      assert.equal(Buffer.concat(receivedChunks).equals(payload), true);
+      assert.equal(result.status, 201);
+      assert.equal(result.body.item.title, title);
+      assert.equal(result.body.item.title.includes('\uFFFD'), false);
+    } finally {
+      clearTimeout(timer);
+      server.removeListener('request', onRequest);
+    }
   });
 });
 
-function spawnAppProcess() {
-  const child = spawn(process.execPath, [SERVER_PATH], {
+function createChildHarness({ useIpcHook = false } = {}) {
+  const args = useIpcHook ? ['--import', IPC_HOOK_URL, SERVER_PATH] : [SERVER_PATH];
+  const stdio = useIpcHook ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'];
+  const child = spawn(process.execPath, args, {
     env: {
       ...process.env,
       HOST: '127.0.0.1',
@@ -806,69 +884,233 @@ function spawnAppProcess() {
       API_TOKEN: TEST_TOKEN,
       TRUST_PROXY: '1',
     },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio,
   });
+
+  const trackedResources = new Set();
+  const activeTimers = new Set();
+  const waiters = new Set();
 
   let stdout = '';
   let stderr = '';
-  let listeningResolve;
-  let shutdownResolve;
-  const listening = new Promise((resolve) => {
-    listeningResolve = resolve;
+  let stdoutRemainder = '';
+  let exitInfo = null;
+  let spawnError = null;
+  let sigtermSentAt = null;
+  let listeningPort = null;
+  let shutdownSeen = false;
+  let partialBodyInfo = null;
+
+  const track = (resource) => {
+    trackedResources.add(resource);
+    return resource;
+  };
+
+  const failWaiters = (err) => {
+    for (const waiter of Array.from(waiters)) {
+      waiter.reject(err);
+    }
+  };
+
+  const addWaiter = (stage, timeoutMs, isReady) => {
+    const existing = isReady();
+    if (existing !== undefined) {
+      return Promise.resolve(existing);
+    }
+    if (spawnError) {
+      return Promise.reject(new Error(`stage "${stage}" failed: child error: ${spawnError.message}`));
+    }
+    if (exitInfo) {
+      return Promise.reject(
+        new Error(`stage "${stage}" failed: child exited early code=${exitInfo.code} signal=${exitInfo.signal}`)
+      );
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const waiter = {
+        resolve: (value) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          activeTimers.delete(timer);
+          waiters.delete(waiter);
+          resolve(value);
+        },
+        reject: (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          activeTimers.delete(timer);
+          waiters.delete(waiter);
+          reject(err);
+        },
+        check: () => {
+          const val = isReady();
+          if (val !== undefined) {
+            waiter.resolve(val);
+          }
+        },
+      };
+
+      const timer = setTimeout(() => {
+        waiter.reject(new Error(`timed out after ${timeoutMs}ms waiting for stage "${stage}"`));
+      }, timeoutMs);
+      activeTimers.add(timer);
+      waiters.add(waiter);
+    });
+  };
+
+  const notifyWaiters = () => {
+    for (const waiter of Array.from(waiters)) {
+      waiter.check();
+    }
+  };
+
+  const exited = new Promise((resolve) => {
+    child.on('exit', (code, signal) => {
+      const elapsedMs = sigtermSentAt === null ? null : performance.now() - sigtermSentAt;
+      exitInfo = { code, signal, elapsedMs, stdout, stderr };
+      failWaiters(
+        new Error(`child exited before expected stage completed (code=${code}, signal=${signal})`)
+      );
+      resolve(exitInfo);
+    });
   });
-  const shutdownLogged = new Promise((resolve) => {
-    shutdownResolve = resolve;
+
+  child.on('error', (err) => {
+    spawnError = err;
+    failWaiters(new Error(`child process error: ${err.message}`));
   });
 
   child.stdout.on('data', (chunk) => {
-    stdout += chunk.toString('utf8');
-    for (const line of stdout.split('\n')) {
+    const text = chunk.toString('utf8');
+    stdout += text;
+    stdoutRemainder += text;
+    const lines = stdoutRemainder.split('\n');
+    stdoutRemainder = lines.pop() || '';
+    for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       try {
         const entry = JSON.parse(trimmed);
-        if (entry.msg === 'aegis app listening') {
-          listeningResolve(entry.port);
+        if (entry.msg === 'aegis app listening' && listeningPort === null) {
+          listeningPort = entry.port;
         }
         if (entry.msg === 'shutting down') {
-          shutdownResolve();
+          shutdownSeen = true;
         }
       } catch {
-        // Ignore partial JSON lines until the next chunk arrives.
+        // Ignore non-JSON lines.
       }
     }
+    notifyWaiters();
   });
+
   child.stderr.on('data', (chunk) => {
     stderr += chunk.toString('utf8');
   });
 
-  const exited = new Promise((resolve) => {
-    child.on('exit', (code, signal) => resolve({ code, signal, stdout, stderr }));
-  });
+  if (useIpcHook) {
+    child.on('message', (msg) => {
+      if (msg && msg.type === 'partial_body' && partialBodyInfo === null) {
+        partialBodyInfo = msg;
+        notifyWaiters();
+      }
+    });
+  }
 
-  return { child, listening, shutdownLogged, exited };
+  const sendSigterm = () => {
+    sigtermSentAt = performance.now();
+    child.kill('SIGTERM');
+  };
+
+  const waitForExitWithTimeout = (timeoutMs) =>
+    new Promise((resolve) => {
+      if (exitInfo) {
+        resolve(true);
+        return;
+      }
+      const timer = setTimeout(() => resolve(false), timeoutMs);
+      exited.then(() => {
+        clearTimeout(timer);
+        resolve(true);
+      });
+    });
+
+  const cleanup = async () => {
+    for (const timer of Array.from(activeTimers)) {
+      clearTimeout(timer);
+      activeTimers.delete(timer);
+    }
+    failWaiters(new Error('test cleanup started'));
+
+    for (const resource of Array.from(trackedResources)) {
+      if (resource && typeof resource.destroy === 'function' && !resource.destroyed) {
+        resource.destroy();
+      }
+      trackedResources.delete(resource);
+    }
+
+    if (child.exitCode === null && child.signalCode === null && child.pid) {
+      try {
+        child.kill(process.platform === 'win32' ? undefined : 'SIGTERM');
+      } catch {
+        // Child may have exited concurrently.
+      }
+      const stopped = await waitForExitWithTimeout(1500);
+      if (!stopped && child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Child may have exited concurrently.
+        }
+        await exited;
+      }
+    }
+  };
+
+  return {
+    child,
+    track,
+    sendSigterm,
+    cleanup,
+    exited,
+    waitForListening: (timeoutMs = 3000) =>
+      addWaiter('listening', timeoutMs, () => (listeningPort === null ? undefined : listeningPort)),
+    waitForPartialBody: (timeoutMs = 3000) =>
+      addWaiter('partial_body', timeoutMs, () => (partialBodyInfo === null ? undefined : partialBodyInfo)),
+    waitForShutdown: (timeoutMs = 3000) =>
+      addWaiter('shutting_down', timeoutMs, () => (shutdownSeen ? true : undefined)),
+  };
 }
 
 test('T6: SIGTERM drains in-flight POST, refuses new TCP connection, and exits 0', {
   skip: process.platform === 'win32' ? 'POSIX SIGTERM requires Linux/Unix' : false,
-  timeout: 7000,
+  timeout: 10_000,
 }, async (t) => {
-  const proc = spawnAppProcess();
-  const port = await proc.listening;
+  const proc = createChildHarness({ useIpcHook: true });
+  t.after(() => proc.cleanup());
+
+  const port = await proc.waitForListening();
   const body = JSON.stringify({ title: 'sigterm-drain' });
+  const partialWait = proc.waitForPartialBody();
+  const shutdownWait = proc.waitForShutdown();
 
   const responsePromise = new Promise((resolve, reject) => {
-    const req = http.request({
-      hostname: '127.0.0.1',
-      port,
-      path: '/api/items',
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(body),
-        Authorization: `Bearer ${TEST_TOKEN}`,
-      },
-    });
+    const req = proc.track(
+      http.request({
+        hostname: '127.0.0.1',
+        port,
+        path: '/api/items',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body),
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+      })
+    );
     req.on('response', (incoming) => {
       const chunks = [];
       incoming.on('data', (chunk) => chunks.push(chunk));
@@ -882,61 +1124,340 @@ test('T6: SIGTERM drains in-flight POST, refuses new TCP connection, and exits 0
     req.on('error', reject);
     req.write(body.slice(0, 12));
 
-    setImmediate(() => {
-      const sentAt = Date.now();
-      proc.child.kill('SIGTERM');
-      proc.shutdownLogged.then(() => {
-        const probe = net.createConnection({ host: '127.0.0.1', port });
+    partialWait
+      .then(() => {
+        proc.sendSigterm();
+        return shutdownWait;
+      })
+      .then(() => {
+        const probe = proc.track(net.createConnection({ host: '127.0.0.1', port }));
         probe.on('connect', () => {
           probe.destroy();
           reject(new Error('expected new TCP connection to be refused during shutdown'));
         });
-        probe.on('error', () => {
+        probe.on('error', (err) => {
+          if (err.code !== 'ECONNREFUSED') {
+            reject(new Error(`expected ECONNREFUSED during shutdown, got ${err.code}: ${err.message}`));
+            return;
+          }
           req.end(body.slice(12));
-          proc.exited.then((exitInfo) => {
-            t.diagnostic(`T6 exit=${exitInfo.code} elapsed_ms=${Date.now() - sentAt}`);
-          });
         });
+      })
+      .catch((err) => {
+        req.destroy();
+        reject(err);
       });
-    });
   });
 
   const [res, exitInfo] = await Promise.all([responsePromise, proc.exited]);
+  const elapsedRounded = Math.round(exitInfo.elapsedMs);
+  t.diagnostic(`T6 exit=${exitInfo.code} signal=${exitInfo.signal} elapsed_ms=${elapsedRounded}`);
+
   assert.equal(res.status, 201);
   assert.equal(res.body.item.title, 'sigterm-drain');
-  assert.equal(exitInfo.code, 0);
+  assert.equal(exitInfo.code, 0, `expected exit 0, got ${exitInfo.code} after ${elapsedRounded}ms`);
   assert.equal(exitInfo.signal, null);
+  assert.ok(
+    exitInfo.elapsedMs < 5000,
+    `expected T6 to exit before 5000ms deadline, got ${elapsedRounded}ms`
+  );
 });
 
 test('T7: SIGTERM exits 1 after ~5s when in-flight POST never completes', {
   skip: process.platform === 'win32' ? 'POSIX SIGTERM requires Linux/Unix' : false,
-  timeout: 10_000,
+  timeout: 12_000,
 }, async (t) => {
-  const proc = spawnAppProcess();
-  const port = await proc.listening;
-  const socket = net.createConnection({ host: '127.0.0.1', port });
+  const proc = createChildHarness({ useIpcHook: true });
+  t.after(() => proc.cleanup());
 
+  const port = await proc.waitForListening();
+  const partialWait = proc.waitForPartialBody();
+  const shutdownWait = proc.waitForShutdown();
+
+  const socket = proc.track(net.createConnection({ host: '127.0.0.1', port }));
+  await new Promise((resolve, reject) => {
+    socket.once('connect', resolve);
+    socket.once('error', reject);
+  });
+  socket.on('error', () => {});
+  socket.write(
+    `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"title":"stalled`
+  );
+
+  await partialWait;
+  proc.sendSigterm();
+  await shutdownWait;
+  const exitInfo = await proc.exited;
+  const elapsedRounded = Math.round(exitInfo.elapsedMs);
+
+  t.diagnostic(`T7 exit=${exitInfo.code} signal=${exitInfo.signal} elapsed_ms=${elapsedRounded}`);
+  assert.equal(exitInfo.code, 1, `expected exit 1, got ${exitInfo.code} after ${elapsedRounded}ms`);
+  assert.equal(exitInfo.signal, null);
+  assert.ok(
+    exitInfo.elapsedMs >= 4500 && exitInfo.elapsedMs <= 5500,
+    `expected shutdown deadline near 5000ms (4500..5500ms), got ${elapsedRounded}ms`
+  );
+});
+
+test('R8/T11: abrupt socket destroy between pipelined POSTs cleans tracker entry', { timeout: 5000 }, async (t) => {
+  const tracker = new Map();
+  const server = createServer({ token: TEST_TOKEN, trustProxy: true, _inFlightBySocket: tracker });
+  t.after(async () => {
+    if (server.listening) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const body1 = JSON.stringify({ title: 'one' });
+  const raw =
+    `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body1)}\r\n\r\n${body1}` +
+    `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"title":`;
+
+  for (let round = 0; round < 3; round += 1) {
+    let reqCount = 0;
+    let maxCount = 0;
+    let trackedSocket = null;
+    let closedResolve;
+    const serverSocketClosed = new Promise((resolve) => {
+      closedResolve = resolve;
+    });
+
+    const onRequest = (req) => {
+      reqCount += 1;
+      trackedSocket = req.socket;
+      maxCount = Math.max(maxCount, tracker.get(req.socket) || 0);
+      if (reqCount === 2) {
+        req.once('data', () => {
+          req.socket.destroy();
+        });
+      }
+    };
+    const onConnection = (socket) => {
+      socket.once('close', () => closedResolve());
+    };
+    server.on('request', onRequest);
+    server.once('connection', onConnection);
+
+    const client = net.createConnection({ host: '127.0.0.1', port });
+    client.on('error', () => {});
+    try {
+      await new Promise((resolve, reject) => {
+        client.once('connect', resolve);
+        client.once('error', reject);
+      });
+      client.write(raw);
+      await serverSocketClosed;
+      await new Promise((resolve) => setImmediate(resolve));
+
+      assert.equal(reqCount, 2);
+      assert.equal(maxCount, 2);
+      assert.equal(trackedSocket.destroyed, true);
+      assert.equal(tracker.has(trackedSocket), false, `stale socket entry left in round ${round + 1}`);
+      assert.equal(tracker.size, 0);
+    } finally {
+      client.destroy();
+      server.removeListener('request', onRequest);
+      server.removeListener('connection', onConnection);
+    }
+  }
+
+  const health = await fetch(`http://127.0.0.1:${port}/api/health`);
+  assert.equal(health.status, 200);
+});
+
+test('T12: three pipelined POSTs with partial third body all finish 201 in order during shutdown', { timeout: 5000 }, async () => {
+  const tracker = new Map();
+  const server = createServer({ token: TEST_TOKEN, trustProxy: true, _inFlightBySocket: tracker });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  let reqCount = 0;
+  let thirdPartialResolve;
+  const thirdPartialSeen = new Promise((resolve) => {
+    thirdPartialResolve = resolve;
+  });
+  let closing;
+
+  server.on('request', (req) => {
+    reqCount += 1;
+    if (reqCount === 3) {
+      req.once('data', () => thirdPartialResolve());
+    }
+  });
+
+  const body1 = JSON.stringify({ title: 'one' });
+  const body2 = JSON.stringify({ title: 'two' });
+  const body3 = JSON.stringify({ title: 'three' });
+  const firstPart =
+    `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body1)}\r\n\r\n${body1}` +
+    `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body2)}\r\n\r\n${body2}` +
+    `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body3)}\r\n\r\n${body3.slice(0, 10)}`;
+
+  const rawResponse = await new Promise((resolve, reject) => {
+    const chunks = [];
+    const socket = net.createConnection({ host: '127.0.0.1', port }, () => {
+      socket.write(firstPart);
+    });
+    socket.on('data', (chunk) => chunks.push(chunk));
+    socket.on('error', reject);
+    socket.on('end', () => resolve(Buffer.concat(chunks)));
+
+    thirdPartialSeen.then(() => {
+      closing = new Promise((closeResolve) => server.close(closeResolve));
+      socket.write(body3.slice(10));
+    });
+  });
+
+  await closing;
+  assert.equal(reqCount, 3);
+  assert.equal(tracker.size, 0);
+
+  const responses = parseHttpResponses(rawResponse);
+  assert.equal(responses.length, 3);
+  assert.deepEqual(
+    responses.map((r) => ({ status: r.status, title: r.body.item.title })),
+    [
+      { status: 201, title: 'one' },
+      { status: 201, title: 'two' },
+      { status: 201, title: 'three' },
+    ]
+  );
+  assert.equal(new Set(responses.map((r) => r.body.item.id)).size, 3);
+});
+
+test('T14: three independent sockets complete in reverse order during shutdown without dropping responses', { timeout: 5000 }, async () => {
+  const tracker = new Map();
+  const server = createServer({ token: TEST_TOKEN, trustProxy: true, _inFlightBySocket: tracker });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  const titles = ['first', 'second', 'third'];
+  let seenCount = 0;
+  let allSeenResolve;
+  const allSeen = new Promise((resolve) => {
+    allSeenResolve = resolve;
+  });
+
+  server.on('request', (req) => {
+    req.once('data', () => {
+      seenCount += 1;
+      if (seenCount === titles.length) {
+        allSeenResolve();
+      }
+    });
+  });
+
+  const clients = titles.map((title) => {
+    const body = JSON.stringify({ title });
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      path: '/api/items',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body),
+        Authorization: `Bearer ${TEST_TOKEN}`,
+      },
+    });
+    const response = new Promise((resolve, reject) => {
+      req.on('response', (incoming) => {
+        const chunks = [];
+        incoming.on('data', (chunk) => chunks.push(chunk));
+        incoming.on('end', () => {
+          resolve({
+            status: incoming.statusCode,
+            body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+          });
+        });
+      });
+      req.on('error', reject);
+    });
+    req.write(body.slice(0, 10));
+    return { title, body, req, response };
+  });
+
+  await allSeen;
+  const closing = new Promise((resolve) => server.close(resolve));
+
+  const results = new Array(clients.length);
+  for (let i = clients.length - 1; i >= 0; i -= 1) {
+    clients[i].req.end(clients[i].body.slice(10));
+    results[i] = await clients[i].response;
+  }
+
+  await closing;
+  assert.equal(tracker.size, 0);
+  for (let i = 0; i < titles.length; i += 1) {
+    assert.equal(results[i].status, 201);
+    assert.equal(results[i].body.item.title, titles[i]);
+  }
+  assert.equal(new Set(results.map((r) => r.body.item.id)).size, 3);
+});
+
+test('T15: harness cleanup exits child and closes sockets while preserving original error', { timeout: 7000 }, async (t) => {
+  // Case 1: failure immediately after spawn, before listening.
+  const procEarly = createChildHarness({ useIpcHook: false });
+  const earlyError = new Error('simulated failure before listening');
+  let caughtEarly = null;
   try {
+    throw earlyError;
+  } catch (err) {
+    caughtEarly = err;
+  } finally {
+    await procEarly.cleanup();
+  }
+  assert.equal(caughtEarly, earlyError);
+  assert.ok(procEarly.child.exitCode !== null || procEarly.child.signalCode !== null);
+
+  // Case 2: failure while authenticated partial POST is in flight.
+  const procMid = createChildHarness({ useIpcHook: true });
+  const midError = new Error('simulated failure during partial POST');
+  let caughtMid = null;
+  let socket = null;
+  try {
+    const port = await procMid.waitForListening();
+    const partialWait = procMid.waitForPartialBody();
+    socket = procMid.track(net.createConnection({ host: '127.0.0.1', port }));
     await new Promise((resolve, reject) => {
       socket.once('connect', resolve);
       socket.once('error', reject);
     });
     socket.on('error', () => {});
     socket.write(
-      `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"title":"stalled`
+      `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"title":"mid`
     );
-
-    const sentAt = Date.now();
-    await new Promise((resolve) => setImmediate(resolve));
-    proc.child.kill('SIGTERM');
-    await proc.shutdownLogged;
-    const exitInfo = await proc.exited;
-    const elapsedMs = Date.now() - sentAt;
-
-    t.diagnostic(`T7 exit=${exitInfo.code} elapsed_ms=${elapsedMs}`);
-    assert.equal(exitInfo.code, 1);
-    assert.ok(elapsedMs >= 4500 && elapsedMs < 8000, `unexpected shutdown time: ${elapsedMs}ms`);
+    await partialWait;
+    throw midError;
+  } catch (err) {
+    caughtMid = err;
   } finally {
-    socket.destroy();
+    await procMid.cleanup();
   }
+  assert.equal(caughtMid, midError);
+  assert.equal(socket.destroyed, true);
+  assert.ok(procMid.child.exitCode !== null || procMid.child.signalCode !== null);
+  t.diagnostic('T15 both cleanup cases exited child and destroyed tracked socket');
+});
+
+test('T16: SIGTERM with no active requests exits 0 promptly', {
+  skip: process.platform === 'win32' ? 'POSIX SIGTERM requires Linux/Unix' : false,
+  timeout: 7000,
+}, async (t) => {
+  const proc = createChildHarness({ useIpcHook: false });
+  t.after(() => proc.cleanup());
+
+  await proc.waitForListening();
+  const shutdownWait = proc.waitForShutdown();
+  proc.sendSigterm();
+  await shutdownWait;
+  const exitInfo = await proc.exited;
+  const elapsedRounded = Math.round(exitInfo.elapsedMs);
+
+  t.diagnostic(`T16 exit=${exitInfo.code} signal=${exitInfo.signal} elapsed_ms=${elapsedRounded}`);
+  assert.equal(exitInfo.code, 0, `expected exit 0, got ${exitInfo.code} after ${elapsedRounded}ms`);
+  assert.equal(exitInfo.signal, null);
+  assert.ok(exitInfo.elapsedMs < 5000, `expected idle SIGTERM exit < 5000ms, got ${elapsedRounded}ms`);
 });
