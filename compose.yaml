@@ -1,4 +1,4 @@
-# Aegis — hardened web server edge.
+# Aegis - hardened web server edge.
 # Contract (frozen in phase 1): services edge | app | bastion, networks edge-net |
 # app-net | mgmt-net, container names aegis-*. Only edge and bastion publish ports.
 name: aegis

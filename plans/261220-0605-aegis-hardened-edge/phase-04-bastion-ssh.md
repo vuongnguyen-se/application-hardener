@@ -5,7 +5,7 @@ status: todo
 
 # Phase 4: Bastion & SSH Hardening
 
-**Owner**: Dev A · **Estimate**: 5h · **Depends on**: phase 1 · **Blocks**: phases 6, 7
+**Owner**: Dev A - **Estimate**: 5h - **Depends on**: phase 1 - **Blocks**: phases 6, 7
 
 ## Overview
 
@@ -111,7 +111,7 @@ only way to reach the private app network.
 | Password auth refused | `ssh -p 2222 -o PubkeyAuthentication=no -o PreferredAuthentications=password ops@localhost` | `Permission denied (publickey)` |
 | Root refused | `ssh -p 2222 -i pki/out/id_ed25519 root@localhost` | `Permission denied (publickey)` |
 | Effective config | `docker exec aegis-bastion sshd -T -f /etc/ssh/sshd_config` | `permitrootlogin no`, `passwordauthentication no`, `allowusers ops` |
-| Brute force banned | `.\aegis.ps1 brute` then `docker exec aegis-bastion fail2ban-client status sshd` | `Currently banned: 1`, `Total banned: ≥1` |
+| Brute force banned | `.\aegis.ps1 brute` then `docker exec aegis-bastion fail2ban-client status sshd` | `Currently banned: 1`, `Total banned: >=1` |
 | Ban lifts | wait 300s or `.\aegis.ps1 unban` | `Currently banned: 0` |
 | Bastion reaches app | in `aegis.ps1 ssh` shell: `wget -qO- http://app:3080/api/health` | JSON ok |
 | Bastion has no internet | `wget -T2 -qO- https://example.com` in bastion | fails |

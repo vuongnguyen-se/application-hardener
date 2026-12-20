@@ -5,7 +5,7 @@ status: todo
 
 # Phase 3: App Behind the Proxy
 
-**Owner**: Dev B · **Estimate**: 4h · **Depends on**: phase 1 · **Blocks**: phases 5, 6
+**Owner**: Dev B - **Estimate**: 4h - **Depends on**: phase 1 - **Blocks**: phases 5, 6
 
 ## Overview
 
@@ -25,14 +25,14 @@ leaks nothing in headers or errors.
   | GET | `/api/health` | no | `200 {status:"ok", uptime, requestId}` |
   | GET | `/api/items` | no | `200 {items:[...]}` (in-memory, seeded) |
   | POST | `/api/items` | Bearer token | `201 {item}` or `401`/`400`/`413` |
-  | GET | `/api/whoami` | no | `200 {clientIp, requestId, forwardedFor}` — proves proxy chain |
-  | any | other | — | `404 {error:"not_found"}` (JSON only) |
-  | — | wrong method on known path | — | `405 {error:"method_not_allowed"}` |
+  | GET | `/api/whoami` | no | `200 {clientIp, requestId, forwardedFor}` - proves proxy chain |
+  | any | other | - | `404 {error:"not_found"}` (JSON only) |
+  | - | wrong method on known path | - | `405 {error:"method_not_allowed"}` |
 
 - **Auth**: `Authorization: Bearer <API_TOKEN>`; compare with `crypto.timingSafeEqual` over
   equal-length buffers; token comes from env, never logged, never echoed.
-- **Input limits**: body ≤ 4 KiB (respond `413`), JSON parse errors → `400 {error:"invalid_json"}`,
-  `title` string ≤ 120 chars required; reject unknown fields.
+- **Input limits**: body <= 4 KiB (respond `413`), JSON parse errors -> `400 {error:"invalid_json"}`,
+  `title` string <= 120 chars required; reject unknown fields.
 - **Headers**: `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`,
   `X-Content-Type-Options: nosniff`. Never send `X-Powered-By`. Do not send stack traces.
 - **Proxy awareness**: `clientIp` = first entry of `X-Forwarded-For` when `TRUST_PROXY=1`
@@ -74,7 +74,7 @@ leaks nothing in headers or errors.
 - [ ] P3-02 Bearer auth with constant-time compare; token never logged
 - [ ] P3-03 Body cap 4 KiB + input validation + JSON-only errors
 - [ ] P3-04 X-Request-ID / X-Forwarded-For handling behind `TRUST_PROXY`
-- [ ] P3-05 `node --test` suite (≥ 10 cases incl. no `X-Powered-By`)
+- [ ] P3-05 `node --test` suite (>= 10 cases incl. no `X-Powered-By`)
 - [ ] P3-06 Hardened Dockerfile (non-root, read-only, cap_drop, healthcheck)
 - [ ] P3-07 Compose `app` block: `expose` only, `app-net` only
 - [ ] P3-08 `docs/api.md`

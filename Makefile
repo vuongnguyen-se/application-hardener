@@ -1,4 +1,4 @@
-# Aegis — Linux/WSL mirror of aegis.ps1 (Windows primary entrypoint is aegis.ps1).
+# Aegis - Linux/WSL mirror of aegis.ps1 (Windows primary entrypoint is aegis.ps1).
 SHELL := /bin/sh
 COMPOSE_FILE ?= compose.yaml
 DC := docker compose -f $(COMPOSE_FILE)

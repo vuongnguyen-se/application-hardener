@@ -1,6 +1,6 @@
 'use strict';
 
-// Aegis app — phase 1 skeleton.
+// Aegis app - phase 1 skeleton.
 // Phase 3 replaces this with the real API contract (see docs/api.md).
 
 const http = require('node:http');

@@ -5,7 +5,7 @@ status: todo
 
 # Phase 7: Observability, Threat Model & Runbook
 
-**Owner**: Dev A · **Estimate**: 7h · **Depends on**: phases 2–6 · **Blocks**: phase 8
+**Owner**: Dev A - **Estimate**: 7h - **Depends on**: phases 2-6 - **Blocks**: phase 8
 
 ## Overview
 
@@ -28,7 +28,7 @@ banned IP, lost key, suspected compromise).
 - **`aegis.ps1 traffic`** target wraps it; `docs/OBSERVABILITY.md` explains the signal-to-action
   path and states plainly that fail2ban on the edge is the production next step, with the exact
   jail config (not enabled in the lab to avoid banning the auditor).
-- **Observability stack** (in scope, confirmed) — `compose.observability.yaml`, opt-in via
+- **Observability stack** (in scope, confirmed) - `compose.observability.yaml`, opt-in via
   `docker compose --profile obs`. Three services, all on a dedicated `obs-net` bridge:
   - `loki` (`grafana/loki:3.x`, single-binary, filesystem storage in named volume `loki-data`,
     `127.0.0.1:3100` bound, 14-day retention)
@@ -41,14 +41,14 @@ banned IP, lost key, suspected compromise).
     provisioned Loki datasource + one "Aegis edge" dashboard JSON: 4xx/5xx rate, 429/401/405
     counters, top paths, top UAs)
   - `aegis.ps1 obs-up` / `obs-down` / `obs-status` wrap `--profile obs`; `docs/OBSERVABILITY.md`
-    shows the signal→action table, how to open Grafana, the dashboard, and the explicit note
+    shows the signal->action table, how to open Grafana, the dashboard, and the explicit note
     that logs contain client IPs and request paths (lab data only, retention 14d).
 - **`docs/ARCHITECTURE.md`**: Mermaid diagrams (context, container, request sequence), trust
   boundaries table, component responsibilities, port/network tables, failure modes, and the
   frozen contracts from phase 1. Must match `compose.yaml` exactly.
 - **`docs/THREAT-MODEL.md`**: assets (token, app data, host keys, CA key), actors (internet
   scanner, compromised app, malicious insider, host compromise), trust boundaries, and a STRIDE
-  table where every row has: threat → control → check ID (or "accepted") → residual risk.
+  table where every row has: threat -> control -> check ID (or "accepted") -> residual risk.
   Include the three accepted risks: token in env, self-signed CA, no WAF.
 - **`docs/RUNBOOK.md`**: numbered procedures with exact commands for:
   1. certificate expiring / expired (regenerate leaf, reload edge, verify)
@@ -62,7 +62,7 @@ banned IP, lost key, suspected compromise).
 - **`docs/DECISIONS.md`**: ADR entries (context/decision/consequences) for: unprivileged Nginx;
   local CA instead of Let's Encrypt; zero-dependency Node; bastion instead of exposing app SSH;
   fail2ban on bastion only; token in env; no database; no WAF.
-- **`docs/DOCKER-UFW.md`**: the classic gotcha — published container ports bypass host UFW
+- **`docs/DOCKER-UFW.md`**: the classic gotcha - published container ports bypass host UFW
   because Docker inserts rules in `DOCKER-USER`/nat before UFW's chain. Include the local proof
   (only edge publishes; app unreachable) and the production fix (explicit `DOCKER-USER` rules,
   `ufw-docker`, or bind published ports to `127.0.0.1`).
@@ -79,7 +79,7 @@ banned IP, lost key, suspected compromise).
 - `aegis.ps1`: `traffic`, `obs-up`, `obs-down`, `obs-status`, `status` enrichment (cert days
   left, active banaction, score from `reports/after.json` if present)
 - `compose.yaml`: declare named volumes `edge-logs`, `bastion-logs` if not already declared in
-  phase 4 (coordinate — phase 4 owns the volume names)
+  phase 4 (coordinate - phase 4 owns the volume names)
 - `.env.example`: `GRAFANA_ADMIN_PASSWORD`, `GRAFANA_PORT`
 - `README.md`: final structure (Dev B owns the evidence block; coordinate)
 
@@ -101,14 +101,14 @@ banned IP, lost key, suspected compromise).
 8. Build the `obs` profile: `compose.observability.yaml` (`loki`, `promtail`, `grafana` on
    `obs-net`, volumes `loki-data`, `edge-logs:ro`, `bastion-logs:ro`), Loki config (filesystem,
    retention 336h, `auth_enabled: false` on loopback publish), Promtail static scrape of
-   `/var/log/nginx/access.log` (JSON pipeline → labels `job=nginx`, keep `status`, `path`,
-   `request_id`, `remote_addr` in structured metadata — do not make high-cardinality labels such
+   `/var/log/nginx/access.log` (JSON pipeline -> labels `job=nginx`, keep `status`, `path`,
+   `request_id`, `remote_addr` in structured metadata - do not make high-cardinality labels such
    as IP or request_id into Loki index labels), Grafana provisioning of the Loki datasource +
    dashboard JSON, and `aegis.ps1 obs-up/obs-down/obs-status`.
 9. Verify: `--profile obs` up, generate traffic (`audit` burst + a few dotfile probes), query
-   Loki HTTP API (`/loki/api/v1/query_range?query={job="nginx"}`) → lines returned; open
+   Loki HTTP API (`/loki/api/v1/query_range?query={job="nginx"}`) -> lines returned; open
    `http://127.0.0.1:3002` and confirm the dashboard shows the 429 spike. No Docker socket is
-   mounted anywhere (`docker inspect` grep `docker.sock` → empty).
+   mounted anywhere (`docker inspect` grep `docker.sock` -> empty).
 10. Final README pass: what/why, quickstart (5 commands), architecture image, evidence table,
     threat model summary, "what I would do next" (production gaps).
 
@@ -117,7 +117,7 @@ banned IP, lost key, suspected compromise).
 - [ ] P7-01 `audit/logwatch.py` + `reports/traffic.md`
 - [ ] P7-02 `aegis.ps1 traffic` + `status` enrichment
 - [ ] P7-03 `docs/ARCHITECTURE.md` with Mermaid + trust boundaries
-- [ ] P7-04 `docs/THREAT-MODEL.md` STRIDE → control → check ID
+- [ ] P7-04 `docs/THREAT-MODEL.md` STRIDE -> control -> check ID
 - [ ] P7-05 `docs/RUNBOOK.md` with 8 executed procedures
 - [ ] P7-06 `docs/DECISIONS.md` ADRs
 - [ ] P7-07 `docs/DOCKER-UFW.md` gotcha + local proof
@@ -137,7 +137,7 @@ banned IP, lost key, suspected compromise).
 | Status useful | `.\aegis.ps1 status` | health + cert days + banaction + last verdict in one screen |
 | Docs links | `grep -r "](" docs README.md` | no broken relative links (manual pass) |
 | Obs profile healthy | `.\aegis.ps1 obs-up; .\aegis.ps1 obs-status` | loki, promtail, grafana healthy |
-| Logs reach Loki | `curl "http://127.0.0.1:3100/loki/api/v1/query_range?query=%7Bjob%3D%22nginx%22%7D&limit=5"` | `success` and ≥ 1 line |
+| Logs reach Loki | `curl "http://127.0.0.1:3100/loki/api/v1/query_range?query=%7Bjob%3D%22nginx%22%7D&limit=5"` | `success` and >= 1 line |
 | Dashboard provisioned | open `http://127.0.0.1:3002` as admin | "Aegis edge" dashboard shows panels with data |
 | No socket mount | `docker inspect` on obs containers | no `docker.sock` |
 | Default stays light | `docker compose ps` without `--profile obs` | only edge/app/bastion (no obs) |

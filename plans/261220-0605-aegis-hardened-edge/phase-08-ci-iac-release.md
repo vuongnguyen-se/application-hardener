@@ -5,7 +5,7 @@ status: todo
 
 # Phase 8: CI, Ansible Path & Release
 
-**Owner**: Both (Dev A: CI + Ansible, Dev B: release + demo) · **Estimate**: 6h · **Depends on**: phase 7
+**Owner**: Both (Dev A: CI + Ansible, Dev B: release + demo) - **Estimate**: 6h - **Depends on**: phase 7
 
 ## Overview
 
@@ -53,15 +53,15 @@ release with a demo script and screenshots.
 - **Never run against a real host in CI.** `--syntax-check` + `ansible-lint` only.
 - **No VPS yet (confirmed 2026-12-20)**: the role is written and linted, `docs/VPS.md` is ready,
   and real-host execution + idempotence proof (`changed=0`) are an explicit **deferred follow-up**
-  (tracked in `CHANGELOG.md` → Unreleased / a marker task), not a release blocker.
-- `docs/VPS.md`: step-by-step for a fresh Ubuntu 24.04 VPS — including the console/break-glass
+  (tracked in `CHANGELOG.md` -> Unreleased / a marker task), not a release blocker.
+- `docs/VPS.md`: step-by-step for a fresh Ubuntu 24.04 VPS - including the console/break-glass
   warning before SSH changes, and the `DOCKER-USER`/UFW note.
 
 ### Release
 
 - `CHANGELOG.md` (Keep a Changelog format), version `v0.1.0`.
-- `docs/DEMO.md`: a 3-minute script — `up`, curl headers, TLS refusal, blocked dotfile, 429,
-  `ssh` into bastion, brute force → banned, `audit` → PASS, `evidence` → score table.
+- `docs/DEMO.md`: a 3-minute script - `up`, curl headers, TLS refusal, blocked dotfile, 429,
+  `ssh` into bastion, brute force -> banned, `audit` -> PASS, `evidence` -> score table.
 - Screenshots/GIF of `aegis.ps1 status`, `reports/after.md`, `fail2ban-client status`.
 - GitHub release notes: what it is, what is proven, what is deliberately out of scope.
 - Decide repo visibility (see open question in `plan.md`).
@@ -78,20 +78,20 @@ release with a demo script and screenshots.
 
 1. Add `hadolint` config `.hadolint.yaml` (ignore only justified rules, each with a comment).
 2. Write `ci.yml` with `concurrency` cancel-in-progress, `permissions: contents: read`, and a
-   job-level timeout (smoke ≤ 10 min).
+   job-level timeout (smoke <= 10 min).
 3. Make `nginx -t` CI-friendly: render templates with dummy env vars into a temp dir and run
    the unprivileged image with `-t`.
 4. Smoke job: `docker compose up -d --build`; poll `http://localhost:8080/healthz` up to 60s;
    run the audit with `--no-fail` first to always upload artifacts, then assert verdict with a
    second step so the log shows the report before the failure.
 5. Add `gitleaks` config allowing the fake baseline `.env` fixture explicitly (path-scoped
-   allowlist) — otherwise the fixture trips the scanner.
+   allowlist) - otherwise the fixture trips the scanner.
 6. Ansible role: start from `ufw` + `sshd` + `nginx` (the three that matter), then add
    `sysctl`, `updates`, `fail2ban`, `tls` (certbot). Keep handlers for `reload nginx` and
    `restart sshd` with `validate: sshd -t -f %s` on the sshd template.
 7. Role authoring proof without a host: `ansible-lint ansible/` and
    `ansible-playbook --syntax-check -i ansible/inventory.example ansible/site.yml` in CI. A local
-   check-mode run against a throwaway `ubuntu:24.04` container is optional evidence only — it is
+   check-mode run against a throwaway `ubuntu:24.04` container is optional evidence only - it is
    NOT equivalent to a real systemd host and must not be reported as "idempotence verified".
 8. `docs/VPS.md`, `docs/DEMO.md`, `CHANGELOG.md`; tag `v0.1.0`; publish release with
    "Deferred: real-VPS idempotence run" noted.
@@ -117,7 +117,7 @@ release with a demo script and screenshots.
 | Artifacts available | Actions run page | `reports/after.json`, `after.md`, `score.md` |
 | Obs profile validates | `docker compose -f compose.yaml -f compose.observability.yaml --profile obs config -q` | exit 0 (not started in CI) |
 | No secret leak | `gitleaks detect --no-git -v` | 0 findings |
-| Ansible valid | `ansible-lint ansible/` + `ansible-playbook --syntax-check …` | exit 0; host run explicitly deferred (no VPS yet) |
+| Ansible valid | `ansible-lint ansible/` + `ansible-playbook --syntax-check ...` | exit 0; host run explicitly deferred (no VPS yet) |
 | Fresh clone works | new dir, clone, 5 commands from README | audit PASS |
 | Release exists | GitHub releases | `v0.1.0` with notes + demo link + deferred items |
 

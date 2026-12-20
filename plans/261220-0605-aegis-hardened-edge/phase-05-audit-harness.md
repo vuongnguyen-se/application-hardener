@@ -5,13 +5,13 @@ status: todo
 
 # Phase 5: Audit Harness (Compliance as Code)
 
-**Owner**: Dev B · **Estimate**: 8h · **Depends on**: phases 2, 3 (and 4 for SSH/LOG checks) · **Blocks**: phases 6, 7, 8
+**Owner**: Dev B - **Estimate**: 8h - **Depends on**: phases 2, 3 (and 4 for SSH/LOG checks) - **Blocks**: phases 6, 7, 8
 
 ## Overview
 
 Build the proof engine. `audit/aegis_audit.py` probes the running stack from the outside,
 evaluates every hardening claim as a named check, and emits both JSON (for CI and diffs) and a
-Markdown report (for humans). Python 3.12 **standard library only** — no nmap, no pip, no
+Markdown report (for humans). Python 3.12 **standard library only** - no nmap, no pip, no
 network pulls. Each check has a stable ID, a severity, a pass/fail status and an evidence string.
 
 This is the artifact that turns "I configured Nginx" into "I can prove the server is hard".
@@ -47,8 +47,8 @@ This is the artifact that turns "I configured Nginx" into "I can prove the serve
 | TLS-03 | critical | TLS 1.2 handshake succeeds |
 | TLS-04 | high | TLS 1.3 handshake succeeds |
 | TLS-05 | high | Certificate verifies against the provided CA and matches `localhost`/`aegis.local` |
-| TLS-06 | medium | Certificate has ≥ 14 days validity and key ≥ 2048-bit RSA or EC |
-| HDR-01 | high | `Strict-Transport-Security` ≥ 6 months |
+| TLS-06 | medium | Certificate has >= 14 days validity and key >= 2048-bit RSA or EC |
+| HDR-01 | high | `Strict-Transport-Security` >= 6 months |
 | HDR-02 | high | `Content-Security-Policy` present and restrictive (`default-src 'none'`) |
 | HDR-03 | medium | `X-Content-Type-Options: nosniff` |
 | HDR-04 | medium | `X-Frame-Options: DENY` or CSP `frame-ancestors 'none'` |
@@ -69,7 +69,7 @@ This is the artifact that turns "I configured Nginx" into "I can prove the serve
 | ISO-01 | critical | From bastion: `GET http://app:3080/api/health` succeeds |
 | ISO-02 | critical | App container has no internet egress (fetch `https://example.com` fails) |
 | ISO-03 | high | From edge: `GET http://app:3080/api/health` succeeds |
-| LOG-01 | medium | Edge access log has ≥ 1 line and parses as JSON with `request_id` |
+| LOG-01 | medium | Edge access log has >= 1 line and parses as JSON with `request_id` |
 | LOG-02 | high | Access log never contains the `API_TOKEN` value |
 | LOG-03 | medium | Bastion fail2ban is running and its sshd jail is active |
 
@@ -89,7 +89,7 @@ Checks that cannot run (e.g. Docker CLI unavailable, baseline mode without basti
 ## Implementation Steps
 
 1. Define `Check` dataclass and a decorator-based registry; each check returns
-   `(status, evidence)` and catches its own exceptions → `fail` or `skip` with the error text.
+   `(status, evidence)` and catches its own exceptions -> `fail` or `skip` with the error text.
 2. **Net**: `socket.create_connection((host, port), timeout=1.5)`; expected open/closed table per
    mode; only probe a fixed port list (no slow full range scan).
 3. **TLS**: `ssl.SSLContext` with `minimum_version`/`maximum_version` per probe; for the

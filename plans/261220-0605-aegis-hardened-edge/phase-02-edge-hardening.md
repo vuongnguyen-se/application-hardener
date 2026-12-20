@@ -5,12 +5,12 @@ status: todo
 
 # Phase 2: Hardened Edge & TLS
 
-**Owner**: Dev A · **Estimate**: 6h · **Depends on**: phase 1 · **Blocks**: phases 5, 6, 7
+**Owner**: Dev A - **Estimate**: 6h - **Depends on**: phase 1 - **Blocks**: phases 5, 6, 7
 
 ## Overview
 
 Turn the skeleton Nginx into the hardened edge: local CA + leaf certificate, TLS 1.2/1.3 only,
-HTTP→HTTPS redirect, security headers on every path, request/body/connection limits, method
+HTTP->HTTPS redirect, security headers on every path, request/body/connection limits, method
 allowlist, dotfile and scanner-path blocking, version hiding, non-root read-only container.
 This is the core of the video's "Hardened Web Server" project.
 
@@ -33,7 +33,7 @@ This is the core of the video's "Hardened Web Server" project.
   `limit_conn_zone` 10 per IP; `client_max_body_size 1m`; 10s header/body timeouts; keepalive 30s.
 - **Allowlist**: GET, HEAD, POST only; everything else `405`. `TRACE` in particular.
 - **Blocked paths**: anything starting with `.` (`/.env`, `/.git/config`), `wp-login.php`,
-  `wp-admin`, `phpmyadmin`, `xmlrpc.php` → `404` (not `403`, to avoid confirming existence).
+  `wp-admin`, `phpmyadmin`, `xmlrpc.php` -> `404` (not `403`, to avoid confirming existence).
 - **Leak prevention**: `server_tokens off`, `autoindex off`, `proxy_hide_header Server`,
   `proxy_hide_header X-Powered-By`, no error stack traces in responses.
 - **Container**: non-root user (image default UID 101), `read_only: true`, tmpfs for `/tmp` and
@@ -46,7 +46,7 @@ This is the core of the video's "Hardened Web Server" project.
 
 - `add_header` in a `location` replaces inherited headers. Use `include snippets/security-headers.conf`
   inside every location that has its own `add_header` (or none at all).
-- `nginx-unprivileged` listens on `8080`/`8443` internally. Host `8443` → container `8443` is fine.
+- `nginx-unprivileged` listens on `8080`/`8443` internally. Host `8443` -> container `8443` is fine.
 - HSTS on a self-signed lab cert is fine in curl; browsers will warn until the CA is trusted.
   Document how to trust `pki/out/ca.crt` or use `curl --cacert`.
 - Do not use `more_clear_headers` (needs `headers-more` module). `server_tokens off` leaves
@@ -70,10 +70,10 @@ This is the core of the video's "Hardened Web Server" project.
 3. Write `nginx.conf` with `worker_processes auto`, `server_tokens off`, writable temp paths in
    `/tmp`, JSON `log_format`, `limit_req_zone`, `limit_conn_zone`, and `include conf.d/*.conf`.
 4. Write `aegis.conf.template` (rendered by the nginx entrypoint via `/etc/nginx/templates/` env
-   substitution, or mount directly — pick template only if `APP_HOST`/ports vary; otherwise static).
+   substitution, or mount directly - pick template only if `APP_HOST`/ports vary; otherwise static).
 5. Add the HTTP redirect server and HTTPS server; include headers snippet in every location.
-6. Add locations: `/api/` → `proxy_pass http://app:3080` (headers, timeouts, `proxy_hide_header`),
-   `/healthz` → 204 locally, `~ /\.` → 404, blocked scanner paths → 404, `/` → 404 or redirect.
+6. Add locations: `/api/` -> `proxy_pass http://app:3080` (headers, timeouts, `proxy_hide_header`),
+   `/healthz` -> 204 locally, `~ /\.` -> 404, blocked scanner paths -> 404, `/` -> 404 or redirect.
 7. Set method allowlist at server level with `if ($request_method !~ ^(GET|HEAD|POST)$) { return 405; }`.
 8. Compose: env `CERT_MODE=local`; mounts `./pki/out:/etc/nginx/pki:ro`, config ro; add
    `read_only`, tmpfs, `cap_drop`, `mem_limit`, `pids_limit`, healthcheck on `http://127.0.0.1:8080/healthz`
@@ -85,7 +85,7 @@ This is the core of the video's "Hardened Web Server" project.
 
 - [ ] P2-01 `pki/gen-certs.sh` + `aegis.ps1 certs`; CA + leaf generated, gitignored
 - [ ] P2-02 `nginx.conf` hardened base (tokens off, TLS 1.2/1.3, cipher list, limits, JSON log)
-- [ ] P2-03 HTTP 8080 → HTTPS 8443 redirect (308)
+- [ ] P2-03 HTTP 8080 -> HTTPS 8443 redirect (308)
 - [ ] P2-04 Header snippet included in every location (no `add_header` outside it)
 - [ ] P2-05 Method allowlist + blocked paths + body size cap
 - [ ] P2-06 App reverse proxy with X-Forwarded-* and X-Request-ID, upstream headers hidden

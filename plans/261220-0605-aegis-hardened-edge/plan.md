@@ -1,5 +1,5 @@
 ---
-title: "Aegis — Hardened Web Server Edge"
+title: "Aegis - Hardened Web Server Edge"
 description: "Reproducible hardened reverse-proxy edge (Nginx + TLS + limits) in front of a private Node API, plus a bastion, an automated compliance audit, and before/after evidence."
 status: pending
 priority: P1
@@ -11,7 +11,7 @@ blocks: []
 created: 2026-12-20
 ---
 
-# Aegis — Hardened Web Server Edge
+# Aegis - Hardened Web Server Edge
 
 ## Overview
 
@@ -31,7 +31,7 @@ has a failing test that catches its regression.
 | # | Outcome | Proof artifact |
 |---|---------|----------------|
 | 1 | `aegis.ps1 up` brings the whole stack up on a clean machine | `docker compose ps` all healthy |
-| 2 | Only `8080`, `8443`, `2222` are reachable on the host | `reports/after.json` → `NET-*` pass |
+| 2 | Only `8080`, `8443`, `2222` are reachable on the host | `reports/after.json` -> `NET-*` pass |
 | 3 | TLS 1.0/1.1 refused, 1.2/1.3 accepted, cert valid for `aegis.local` | `TLS-*` pass |
 | 4 | Security headers present on every response, no version leak | `HDR-*` pass |
 | 5 | App is unreachable from host, reachable from edge and bastion | `ISO-*` pass |
@@ -51,19 +51,19 @@ has a failing test that catches its regression.
 
 ```
                     host (Windows + Docker Desktop)
-                    │ 8080   │ 8443    │ 2222
-                    ▼        ▼         ▼
-              ┌───────────────────┐  ┌──────────────────┐
-              │ edge (nginx)      │  │ bastion (sshd)   │
-              │ non-root, RO fs   │  │ key-only, f2b    │
-              │ TLS + headers     │  │ mgmt-net + app   │
-              │ rate limit        │  └────────┬─────────┘
-              └───────┬───────────┘           │
-        edge-net      │      app-net (internal: true)
-        (bridge)      │      ┌────────────────┴─────────┐
-                      └─────►│ app (node, no ports)     │
-                             │ non-root, RO fs, cap=[]  │
-                             └──────────────────────────┘
+                    | 8080   | 8443    | 2222
+                    v        v         v
+              +-------------------+  +------------------+
+              | edge (nginx)      |  | bastion (sshd)   |
+              | non-root, RO fs   |  | key-only, f2b    |
+              | TLS + headers     |  | mgmt-net + app   |
+              | rate limit        |  +--------+---------+
+              +-------+-----------+           |
+        edge-net      |      app-net (internal: true)
+        (bridge)      |      +----------------+---------+
+                      +----->| app (node, no ports)     |
+                             | non-root, RO fs, cap=[]  |
+                             +--------------------------+
 ```
 
 | Network | Type | Members | Why |
@@ -74,7 +74,7 @@ has a failing test that catches its regression.
 
 | Host port | Container | Purpose |
 |-----------|-----------|---------|
-| 8080 | edge:8080 | HTTP → 308 redirect to HTTPS |
+| 8080 | edge:8080 | HTTP -> 308 redirect to HTTPS |
 | 8443 | edge:8443 | HTTPS (self-signed local CA) |
 | 2222 | bastion:22 | SSH, publickey only |
 
@@ -95,7 +95,7 @@ the app listens on **3080** inside its own network namespace, and nothing on thi
 | 7 | [Observability, Threat Model & Runbook](./phase-07-observability-docs.md) | Dev A | 7h | Pending |
 | 8 | [CI, Ansible Path & Release](./phase-08-ci-iac-release.md) | Both | 6h | Pending |
 
-Dependency order: `1 → 2`, `1 → 3`, `2 + 3 → 5`, `1 → 4`, `4 + 5 → 6`, `2..6 → 7`, `7 → 8`.
+Dependency order: `1 -> 2`, `1 -> 3`, `2 + 3 -> 5`, `1 -> 4`, `4 + 5 -> 6`, `2..6 -> 7`, `7 -> 8`.
 Phases 2 and 3 run in parallel. Phases 4 and 5 run in parallel.
 
 ## Two-developer workflow
@@ -105,7 +105,7 @@ Phases 2 and 3 run in parallel. Phases 4 and 5 run in parallel.
 - **Branches**: `dev-a/feat/p<NN>-<slug>` and `dev-b/feat/p<NN>-<slug>`, one branch per phase.
 - **Merge rule**: PR + 1 review from the other developer + CI green + `aegis.ps1 audit` passing.
   No direct pushes to `main`.
-- **Task IDs** (`P2-03`, …) come from `TASKS.md`. Put the ID in the commit subject.
+- **Task IDs** (`P2-03`, ...) come from `TASKS.md`. Put the ID in the commit subject.
 - **Daily sync**: tick checkboxes in `TASKS.md` and the phase `## Todo`; update phase `status`.
 - **Shared contract freeze**: `compose.yaml` service names, ports, env var names, and report
   JSON schema are frozen after phase 1. Changes need both developers to agree in the PR.
@@ -126,5 +126,5 @@ Phases 2 and 3 run in parallel. Phases 4 and 5 run in parallel.
 | # | Question | Decision |
 |---|----------|----------|
 | 1 | GitHub remote | `https://github.com/vuongnguyen-se/application-hardener.git` (private, empty, owner `vuongnguyen-se`). Default branch `main`. Repo name is `application-hardener`; `Aegis` stays the project codename inside it, compose project is still `name: aegis`. |
-| 2 | Observability stack | **In scope** as the opt-in `--profile obs` stack (Loki + Promtail + Grafana). Promtail reads the shared `edge-logs` and `bastion-logs` named volumes only — **no Docker socket**. Grafana is bound to `127.0.0.1:3002` (host `3000` is taken by another stack). |
+| 2 | Observability stack | **In scope** as the opt-in `--profile obs` stack (Loki + Promtail + Grafana). Promtail reads the shared `edge-logs` and `bastion-logs` named volumes only - **no Docker socket**. Grafana is bound to `127.0.0.1:3002` (host `3000` is taken by another stack). |
 | 3 | Ansible path | Role + docs + CI lint/syntax-check now. **No VPS yet**, so runtime idempotence on a real host is deferred follow-up, not a release blocker. |

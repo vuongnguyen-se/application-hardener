@@ -1,18 +1,18 @@
-﻿---
+---
 title: "Phase 1: Foundation & Contracts"
 status: done
 ---
 
 # Phase 1: Foundation & Contracts
 
-**Owner**: Dev A Â· **Estimate**: 4h Â· **Depends on**: nothing Â· **Blocks**: every phase
+**Owner**: Dev A - **Estimate**: 4h - **Depends on**: nothing - **Blocks**: every phase
 
 ## Overview
 
 Create the repository, the runnable skeleton, and freeze every contract the two developers
 share: compose project name, service names, networks, ports, env var names, report JSON schema,
 and the runner CLI. After this phase, `aegis.ps1 up` starts an **unhardened but working**
-edge â†’ app stack, so phases 2â€“5 have something real to build against.
+edge -> app stack, so phases 2-5 have something real to build against.
 
 ## Requirements
 
@@ -41,7 +41,7 @@ edge â†’ app stack, so phases 2â€“5 have something real to build again
 | `aegis/edge/Dockerfile` | `nginxinc/nginx-unprivileged:1.27-alpine`, config copy only |
 | `aegis/edge/nginx.conf` | minimal working config (hardening comes in phase 2) |
 | `aegis/app/Dockerfile` | `node:22-alpine`, non-root, `server.js` copy |
-| `aegis/app/server.js` | `GET /` â†’ 200 "aegis ok" (real API comes in phase 3) |
+| `aegis/app/server.js` | `GET /` -> 200 "aegis ok" (real API comes in phase 3) |
 | `aegis/reports/.gitkeep` | report output dir |
 | `aegis/README.md` | 15-line stub: what it is, how to run, link to plan |
 
@@ -55,7 +55,7 @@ edge â†’ app stack, so phases 2â€“5 have something real to build again
 5. Write `aegis.ps1` with error handling (`$ErrorActionPreference = 'Stop'`), `docker compose`
    invocation helper, `-f compose.yaml` plus optional overlays, and a `help` command.
 6. Write `Makefile` with the same targets.
-7. `.\aegis.ps1 up` â†’ `curl http://localhost:8080` returns `aegis ok` through the proxy.
+7. `.\aegis.ps1 up` -> `curl http://localhost:8080` returns `aegis ok` through the proxy.
 8. `git add` + first commit; open `dev-b/feat/p1-foundation` follow-up only if Dev B wants to
    add the `Makefile`.
 
@@ -67,7 +67,7 @@ edge â†’ app stack, so phases 2â€“5 have something real to build again
 - [x] P1-04 `edge/` + `app/` minimal images, both non-root
 - [x] P1-05 `aegis.ps1` CLI with `up/down/ps/logs/help`
 - [x] P1-06 `Makefile` parity targets
-- [x] P1-07 Smoke: `http://localhost:8080` â†’ 200 `aegis ok`
+- [x] P1-07 Smoke: `http://localhost:8080` -> 200 `aegis ok`
 - [x] P1-08 Commit + tag `v0.0.1-skeleton`
 
 ## Success Criteria

@@ -1,14 +1,14 @@
-# Aegis — Hardened Web Server Edge
+# Aegis - Hardened Web Server Edge
 
 A reproducible, proof-carrying implementation of a hardened Linux web server edge:
 Nginx (TLS 1.2/1.3, security headers, rate limits) in front of a private Node API,
 a key-only SSH bastion with fail2ban, an automated audit that produces before/after
 evidence, and an opt-in Loki/Promtail/Grafana observability profile.
 
-Repo: <https://github.com/vuongnguyen-se/application-hardener> · Compose project: `aegis`
+Repo: <https://github.com/vuongnguyen-se/application-hardener> - Compose project: `aegis`
 
-**Status: Phase 1 of 8 complete** — foundation skeleton is running (plain HTTP edge + app).
-Hardening lands in phases 2–7, CI/release in phase 8.
+**Status: Phase 1 of 8 complete** - foundation skeleton is running (plain HTTP edge + app).
+Hardening lands in phases 2-7, CI/release in phase 8.
 
 ## Quickstart (Windows)
 
@@ -30,7 +30,7 @@ Linux/WSL: `make up`, `make ps`, `make logs SVC=edge`, `make down` (mirror of `a
 | Container | Published on host | Notes |
 |-----------|-------------------|-------|
 | `aegis-edge` | `127.0.0.1:8080` | `nginx-unprivileged`, reverse proxy to `app:3080` |
-| `aegis-app` | — (internal only) | `node:22-alpine`, non-root, `/api/health` |
+| `aegis-app` | - (internal only) | `node:22-alpine`, non-root, `/api/health` |
 
 Host ports `3000` etc. belong to another local stack and are never used by Aegis.
 
@@ -38,5 +38,5 @@ Host ports `3000` etc. belong to another local stack and are never used by Aegis
 
 - Plan index: [`plans/261220-0605-aegis-hardened-edge/plan.md`](./plans/261220-0605-aegis-hardened-edge/plan.md)
 - Task board for 2 developers: [`plans/261220-0605-aegis-hardened-edge/TASKS.md`](./plans/261220-0605-aegis-hardened-edge/TASKS.md)
-- Phases: `plans/261220-0605-aegis-hardened-edge/phase-01-start.md` … `phase-08-ci-iac-release.md`
+- Phases: `plans/261220-0605-aegis-hardened-edge/phase-01-start.md` ... `phase-08-ci-iac-release.md`
 - Contribution rules: [`docs/CONTRIBUTING.md`](./docs/CONTRIBUTING.md)

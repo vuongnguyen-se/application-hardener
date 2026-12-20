@@ -1,4 +1,4 @@
-# Contributing (stub — finalized in phase 7)
+# Contributing (stub - finalized in phase 7)
 
 Two developers, strict file ownership per phase, one branch per phase.
 
