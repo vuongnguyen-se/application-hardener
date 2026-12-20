@@ -357,7 +357,12 @@ if (require.main === module) {
     console.log(JSON.stringify({ msg: 'aegis app listening', host, port: boundPort, trustProxy }));
   });
 
+  let shuttingDown = false;
   function shutdown(signal) {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
     console.log(JSON.stringify({ msg: 'shutting down', signal }));
     server.close(() => process.exit(0));
     server.closeIdleConnections();
