@@ -59,7 +59,7 @@ P1 (A, everyone blocked)
 |------|----|------|-----|------|-----------|--------|
 | [x] | P2-01 | `pki/gen-certs.sh` + `certs` target | 1h | P1-05 | CA + leaf for `aegis.local`/`localhost`/`127.0.0.1` in `pki/out/` | `openssl verify -CAfile pki/out/ca.crt pki/out/edge.crt` |
 | [x] | P2-02 | Hardened `nginx.conf`: TLS1.2/1.3, cipher list, limits, JSON log | 1.5h | P2-01 | `nginx -t` OK, TLS1.0/1.1 refused | `openssl s_client -connect localhost:8443 -tls1` fails |
-| [ ] | P2-03 | HTTP 8080 -> HTTPS 8443 (308) | 0.5h | P2-02 | Redirect preserves path | `curl.exe -sI http://localhost:8080/x` -> `308` |
+| [x] | P2-03 | HTTP 8080 -> HTTPS 8443 (308) | 0.5h | P2-02 | Redirect preserves path | `curl.exe -sI http://localhost:8080/x` -> `308` |
 | [ ] | P2-04 | Header snippet included in every location | 1h | P2-02 | All 9 header checks pass, no `add_header` outside snippet | `grep -n add_header edge/` |
 | [ ] | P2-05 | Method allowlist, dotfile/scanner blocks, 1 MiB body cap | 1h | P2-02 | `/.env` 404, `TRACE` 405, 2 MiB body 413 | `curl.exe` matrix |
 | [ ] | P2-06 | Proxy to `app:3080` with `X-Forwarded-*`, `X-Request-ID`, hide upstream headers | 0.5h | P2-02 | `/api/health` 200 through edge; `X-Powered-By` absent | `curl -sk -D - https://localhost:8443/api/health` |

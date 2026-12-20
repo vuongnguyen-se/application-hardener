@@ -85,7 +85,7 @@ This is the core of the video's "Hardened Web Server" project.
 
 - [x] P2-01 `pki/gen-certs.sh` + `aegis.ps1 certs`; CA + leaf generated, gitignored
 - [x] P2-02 `nginx.conf` hardened base (tokens off, TLS 1.2/1.3, cipher list, limits, JSON log)
-- [ ] P2-03 HTTP 8080 -> HTTPS 8443 redirect (308)
+- [x] P2-03 HTTP 8080 -> HTTPS 8443 redirect (308)
 - [ ] P2-04 Header snippet included in every location (no `add_header` outside it)
 - [ ] P2-05 Method allowlist + blocked paths + body size cap
 - [ ] P2-06 App reverse proxy with X-Forwarded-* and X-Request-ID, upstream headers hidden
