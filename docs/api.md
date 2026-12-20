@@ -12,7 +12,7 @@ Zero-dependency Node.js 22 HTTP API running behind the Nginx edge on the interna
 |---|---|---|---|---|
 | `GET` | `/api/health` | None | None | `200 { "status": "ok", "uptime": <seconds>, "requestId": "<id>" }` |
 | `GET` | `/api/items` | None | None | `200 { "items": [{ "id", "title", "createdAt" }, ...] }` |
-| `POST` | `/api/items` | `Authorization: Bearer <API_TOKEN>` | `{ "title": "<1..120 chars>" }` (max 4 KiB, no extra fields) | `201 { "item": { "id", "title", "createdAt" } }` |
+| `POST` | `/api/items` | `Authorization: Bearer <API_TOKEN>` | `{ "title": "<1..120 Unicode code points>" }` (valid UTF-8, max 4 KiB, no extra fields) | `201 { "item": { "id", "title", "createdAt" } }` |
 | `GET` | `/api/whoami` | None | None | `200 { "clientIp": "<ip>", "requestId": "<id>", "forwardedFor": "<header\|null>" }` |
 
 ## Error Codes
@@ -22,8 +22,8 @@ tokens, `X-Powered-By`, or `Server` headers are returned by the app.
 
 | Status | Body | When |
 |---|---|---|
-| `400` | `{ "error": "invalid_json" }` | Empty/malformed JSON or non-object JSON body |
-| `400` | `{ "error": "invalid_title" }` | Missing `title`, non-string, blank after trim, or length > 120 chars |
+| `400` | `{ "error": "invalid_json" }` | Empty/malformed JSON, invalid UTF-8 byte sequence, or non-object JSON body |
+| `400` | `{ "error": "invalid_title" }` | Missing `title`, non-string, blank after trim, or length > 120 Unicode code points (checked before trim) |
 | `400` | `{ "error": "unknown_field" }` | Any JSON key other than `title` |
 | `400` | `{ "error": "bad_request" }` | Malformed request URL or request stream error |
 | `401` | `{ "error": "unauthorized" }` | Missing, malformed, or wrong Bearer token (also returned when `API_TOKEN` is empty) |
@@ -42,9 +42,13 @@ tokens, `X-Powered-By`, or `Server` headers are returned by the app.
 - When `TRUST_PROXY=1`, `GET /api/whoami` reports the first comma-separated IP from
   `X-Forwarded-For` as `clientIp` (falling back to the socket address). When `TRUST_PROXY`
   is not `1`, `X-Forwarded-For` is ignored for `clientIp`.
-- Because `TRUST_PROXY=1` trusts the first IP in `X-Forwarded-For`, the reverse proxy
-  (`edge`) must overwrite client-supplied `X-Forwarded-For` rather than blindly appending
-  to untrusted input.
+- Request bodies are decoded with `new TextDecoder('utf-8', { fatal: true })`, so invalid
+  UTF-8 byte sequences are rejected with `400 invalid_json`.
+- `title` length is counted in **Unicode code points** (`Array.from(title).length`) before
+  trimming (e.g., 120 single emoji accepted, 121 rejected); whitespace-only titles are rejected.
+- Because `TRUST_PROXY=1` trusts the first IP in `X-Forwarded-For`, the single reverse proxy
+  (`edge`) sets `proxy_set_header X-Forwarded-For $remote_addr;` to overwrite client-supplied
+  values.
 - HTTP timeouts: `headersTimeout = 10s`, `requestTimeout = 15s`, `keepAliveTimeout = 5s`.
 - Auth comparison hashes both tokens with SHA-256 and compares fixed 32-byte buffers using
   `crypto.timingSafeEqual`. `API_TOKEN` is never logged or echoed.

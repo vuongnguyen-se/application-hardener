@@ -6,10 +6,17 @@ const crypto = require('node:crypto');
 const MAX_BODY_BYTES = 4096;
 const MAX_TITLE_LENGTH = 120;
 const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 class PayloadTooLargeError extends Error {
   constructor() {
     super('payload_too_large');
+  }
+}
+
+class ClientAbortedError extends Error {
+  constructor() {
+    super('client_aborted');
   }
 }
 
@@ -78,6 +85,7 @@ function readBody(req, maxBytes = MAX_BODY_BYTES) {
       req.removeListener('data', onData);
       req.removeListener('end', onEnd);
       req.removeListener('error', onError);
+      req.removeListener('close', onClose);
     };
 
     const onData = (chunk) => {
@@ -107,13 +115,24 @@ function readBody(req, maxBytes = MAX_BODY_BYTES) {
       reject(err);
     };
 
+    const onClose = () => {
+      if (settled || req.complete) return;
+      settled = true;
+      cleanup();
+      reject(new ClientAbortedError());
+    };
+
     req.on('data', onData);
     req.on('end', onEnd);
     req.on('error', onError);
+    req.on('close', onClose);
   });
 }
 
 function sendJson(res, status, body, requestId, extraHeaders = {}, onFinish = null) {
+  if (res.headersSent || res.writableEnded || res.destroyed) {
+    return false;
+  }
   const payload = JSON.stringify(body);
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
@@ -123,11 +142,15 @@ function sendJson(res, status, body, requestId, extraHeaders = {}, onFinish = nu
     'X-Request-ID': requestId,
     ...extraHeaders,
   };
+  if (res.socket?.server && !res.socket.server.listening && !('Connection' in extraHeaders)) {
+    headers.Connection = 'close';
+  }
   if (typeof onFinish === 'function') {
     res.once('finish', onFinish);
   }
   res.writeHead(status, headers);
   res.end(payload);
+  return true;
 }
 
 function createServer({ token = '', trustProxy = false } = {}) {
@@ -148,11 +171,9 @@ function createServer({ token = '', trustProxy = false } = {}) {
   const server = http.createServer(async (req, res) => {
     const requestId = resolveRequestId(req);
 
-    req.on('error', () => {
-      if (!res.headersSent) {
-        sendJson(res, 400, { error: 'bad_request' }, requestId);
-      }
-    });
+    // Prevent unhandled stream errors outside readBody without double-writing responses.
+    req.on('error', () => {});
+    res.on('error', () => {});
 
     let url;
     try {
@@ -226,13 +247,16 @@ function createServer({ token = '', trustProxy = false } = {}) {
             );
             return;
           }
+          if (err instanceof ClientAbortedError || req.socket?.destroyed || res.destroyed) {
+            return;
+          }
           sendJson(res, 400, { error: 'bad_request' }, requestId);
           return;
         }
 
         let parsed;
         try {
-          parsed = JSON.parse(rawBody.toString('utf8'));
+          parsed = JSON.parse(UTF8_DECODER.decode(rawBody));
         } catch {
           sendJson(res, 400, { error: 'invalid_json' }, requestId);
           return;
@@ -255,7 +279,7 @@ function createServer({ token = '', trustProxy = false } = {}) {
         }
 
         const title = parsed.title.trim();
-        if (parsed.title.length > MAX_TITLE_LENGTH || title.length === 0) {
+        if (Array.from(parsed.title).length > MAX_TITLE_LENGTH || title.length === 0) {
           sendJson(res, 400, { error: 'invalid_title' }, requestId);
           return;
         }
@@ -304,6 +328,7 @@ if (require.main === module) {
   function shutdown(signal) {
     console.log(JSON.stringify({ msg: 'shutting down', signal }));
     server.close(() => process.exit(0));
+    server.closeIdleConnections();
     setTimeout(() => process.exit(1), 5000).unref();
   }
 
