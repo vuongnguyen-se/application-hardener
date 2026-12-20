@@ -14,7 +14,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config')]
+    [ValidateSet('help', 'certs', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config')]
     [string]$Command = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -63,6 +63,21 @@ function Invoke-Compose {
     }
 }
 
+function Invoke-Certs {
+    param([string[]]$CertArgs)
+    $pkiDir = Join-Path $Root 'pki'
+    $flags = ($CertArgs | Where-Object { $_ -eq '--force' }) -join ' '
+    Write-Step 'Generating lab PKI in pki/out (alpine:3.20 + openssl)'
+    # openssl reports progress on stderr; under PS 5.1 'Stop' that would abort a
+    # redirected run, so judge success by the exit code only.
+    $ErrorActionPreference = 'Continue'
+    & docker run --rm -v "${pkiDir}:/pki" alpine:3.20 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh $flags"
+    $ErrorActionPreference = 'Stop'
+    if ($LASTEXITCODE -ne 0) {
+        Fail "certificate generation failed (exit $LASTEXITCODE)."
+    }
+}
+
 function Show-Help {
     @'
 Aegis - hardened web server edge (Windows entrypoint)
@@ -70,6 +85,7 @@ Aegis - hardened web server edge (Windows entrypoint)
 Usage: .\aegis.ps1 <command> [args]
 
 Commands:
+  certs     Generate the lab CA + edge TLS certificate in pki/out (add --force to rotate the leaf)
   up        Build and start the stack in the background
   down      Stop and remove containers and networks (volumes kept)
   ps        Show container status
@@ -93,6 +109,10 @@ switch ($Command) {
         Assert-Docker
         Assert-Env
         Invoke-Compose @('config')
+    }
+    'certs' {
+        Assert-Docker
+        Invoke-Certs $Rest
     }
     'up' {
         Assert-Docker

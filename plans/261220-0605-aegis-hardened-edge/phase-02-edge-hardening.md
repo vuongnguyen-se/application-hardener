@@ -1,6 +1,6 @@
 ---
 title: "Phase 2: Hardened Edge & TLS"
-status: todo
+status: in-progress
 ---
 
 # Phase 2: Hardened Edge & TLS
@@ -83,7 +83,7 @@ This is the core of the video's "Hardened Web Server" project.
 
 ## Todo
 
-- [ ] P2-01 `pki/gen-certs.sh` + `aegis.ps1 certs`; CA + leaf generated, gitignored
+- [x] P2-01 `pki/gen-certs.sh` + `aegis.ps1 certs`; CA + leaf generated, gitignored
 - [ ] P2-02 `nginx.conf` hardened base (tokens off, TLS 1.2/1.3, cipher list, limits, JSON log)
 - [ ] P2-03 HTTP 8080 -> HTTPS 8443 redirect (308)
 - [ ] P2-04 Header snippet included in every location (no `add_header` outside it)

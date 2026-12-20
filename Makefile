@@ -3,11 +3,15 @@ SHELL := /bin/sh
 COMPOSE_FILE ?= compose.yaml
 DC := docker compose -f $(COMPOSE_FILE)
 
-.PHONY: help up down ps logs restart status config reset
+.PHONY: help certs up down ps logs restart status config reset
 
 ## help: list targets
 help:
 	@sed -n 's/^## //p' $(MAKEFILE_LIST)
+
+## certs: generate lab CA + edge TLS certificate in pki/out (FORCE=1 rotates the leaf)
+certs:
+	docker run --rm -v "$(CURDIR)/pki:/pki" alpine:3.20 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh $(if $(FORCE),--force,)"
 
 ## up: build and start the stack
 up:
