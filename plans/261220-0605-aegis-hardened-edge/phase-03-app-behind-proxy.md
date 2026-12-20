@@ -1,0 +1,106 @@
+---
+title: "Phase 3: App Behind the Proxy"
+status: todo
+---
+
+# Phase 3: App Behind the Proxy
+
+**Owner**: Dev B · **Estimate**: 4h · **Depends on**: phase 1 · **Blocks**: phases 5, 6
+
+## Overview
+
+Replace the hello skeleton with a small, dependency-free Node HTTP API that exists to prove
+the reverse-proxy model works: it is reachable only from the edge and bastion, trusts
+proxy headers only because nothing else can reach it, requires a bearer token for writes, and
+leaks nothing in headers or errors.
+
+## Requirements
+
+- **Zero npm dependencies** (`node:http` + `node:crypto` only). No `npm install` step; no lockfile.
+- **Listen** `0.0.0.0:3080` inside the container; **no published port** on the host.
+- **Endpoints**:
+
+  | Method | Path | Auth | Response |
+  |--------|------|------|----------|
+  | GET | `/api/health` | no | `200 {status:"ok", uptime, requestId}` |
+  | GET | `/api/items` | no | `200 {items:[...]}` (in-memory, seeded) |
+  | POST | `/api/items` | Bearer token | `201 {item}` or `401`/`400`/`413` |
+  | GET | `/api/whoami` | no | `200 {clientIp, requestId, forwardedFor}` — proves proxy chain |
+  | any | other | — | `404 {error:"not_found"}` (JSON only) |
+  | — | wrong method on known path | — | `405 {error:"method_not_allowed"}` |
+
+- **Auth**: `Authorization: Bearer <API_TOKEN>`; compare with `crypto.timingSafeEqual` over
+  equal-length buffers; token comes from env, never logged, never echoed.
+- **Input limits**: body ≤ 4 KiB (respond `413`), JSON parse errors → `400 {error:"invalid_json"}`,
+  `title` string ≤ 120 chars required; reject unknown fields.
+- **Headers**: `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`,
+  `X-Content-Type-Options: nosniff`. Never send `X-Powered-By`. Do not send stack traces.
+- **Proxy awareness**: `clientIp` = first entry of `X-Forwarded-For` when `TRUST_PROXY=1`
+  (default in compose), else socket address; `requestId` = `X-Request-ID` or generated UUID.
+- **Resilience**: `server.headersTimeout = 10_000`, `requestTimeout = 15_000`,
+  `keepAliveTimeout = 5_000`; graceful `SIGTERM` shutdown; `unhandledRejection` logged and exits 1.
+- **Tests**: `node --test` with built-in `node:test` + `fetch`, starting the server on port 0.
+- **Container**: `node:22-alpine`, `USER node`, `read_only: true`, tmpfs `/tmp`, `cap_drop: [ALL]`,
+  `security_opt: [no-new-privileges:true]`, `mem_limit: 128m`, `pids_limit: 64`, healthcheck.
+
+## Files owned by this phase
+
+- `app/server.js`, `app/package.json`, `app/test/server.test.js`, `app/Dockerfile`
+- `compose.yaml`: `app` service block only
+- `.env.example`: `API_TOKEN`, `TRUST_PROXY` (coordinate with Dev A before editing)
+- `docs/api.md`
+
+## Implementation Steps
+
+1. `app/package.json`: `{"name":"aegis-app","private":true,"type":"commonjs","scripts":{"start":"node server.js","test":"node --test"}}`.
+2. `app/server.js`: export `createServer({token, trustProxy})`; listen only when `require.main === module`.
+3. Implement routing table, JSON helper, body reader with hard cap (destroy socket on overflow
+   and reply 413), constant-time bearer compare, request-id propagation.
+4. Write tests: health, list, whoami with XFF, create 401 without token, create 201, create 400
+   on bad JSON, 400 on missing title, 413 on huge body, 404 unknown, 405 wrong method, no
+   `X-Powered-By` header, token never appears in response.
+5. `Dockerfile`: `FROM node:22-alpine`, `WORKDIR /app`, copy `package.json` + `server.js`,
+   `USER node`, `EXPOSE 3080`, `CMD ["node","server.js"]`, healthcheck via `node -e fetch(...)`.
+6. Compose `app` block: `expose: ["3080"]` (documentation only, not `ports`), networks
+   `[app-net]` only, env `API_TOKEN=${API_TOKEN}`, `TRUST_PROXY=1`, depends_on nothing,
+   read-only/tmpfs/caps, healthcheck.
+7. Confirm from host: `curl http://localhost:3080` fails (connection refused/not routable).
+   Confirm from edge: `docker exec aegis-edge wget -qO- http://app:3080/api/health`.
+8. `docs/api.md` with the contract table and one curl example through the edge.
+
+## Todo
+
+- [ ] P3-01 `createServer` + routing + JSON helpers
+- [ ] P3-02 Bearer auth with constant-time compare; token never logged
+- [ ] P3-03 Body cap 4 KiB + input validation + JSON-only errors
+- [ ] P3-04 X-Request-ID / X-Forwarded-For handling behind `TRUST_PROXY`
+- [ ] P3-05 `node --test` suite (≥ 10 cases incl. no `X-Powered-By`)
+- [ ] P3-06 Hardened Dockerfile (non-root, read-only, cap_drop, healthcheck)
+- [ ] P3-07 Compose `app` block: `expose` only, `app-net` only
+- [ ] P3-08 `docs/api.md`
+
+## Success Criteria (mechanical)
+
+| Check | Command | Expected |
+|-------|---------|----------|
+| Tests pass | `cd app; node --test` | all pass, exit 0 |
+| No host exposure | `Test-NetConnection localhost -Port 3080` from host | `TcpTestSucceeded: False` |
+| Reachable from edge | `docker exec aegis-edge wget -qO- http://app:3080/api/health` | JSON `"status":"ok"` |
+| Auth enforced | `curl -s -o NUL -w "%{http_code}" -X POST -k --cacert pki/out/ca.crt https://localhost:8443/api/items -d '{"title":"x"}'` | `401` |
+| Auth works | same + `-H "Authorization: Bearer $env:API_TOKEN"` | `201` |
+| No noise headers | `curl -sI ...` | no `X-Powered-By`, no `Server` from app |
+| App is non-root | `docker exec aegis-app id -u` | `1000` |
+| No internet egress | `docker exec aegis-app node -e "fetch('https://example.com').then(()=>process.exit(0)).catch(()=>process.exit(1))"` | exits non-zero (internal net) |
+
+## Risks & Security
+
+- **Token in compose env** is visible via `docker inspect`; acceptable for a lab, documented in
+  `docs/DECISIONS.md` as "use Docker secrets / Vault in production".
+- **In-memory data** resets on restart; explicitly out of scope (no DB phase).
+- **Trusting X-Forwarded-For** is safe only because the app is on an internal network with no
+  published port; phase 5 `ISO-*` checks assert that property so the trust stays justified.
+
+## Next
+
+Phase 5 (`audit`) can start against the app endpoints as soon as `POST /api/items` and
+`GET /api/health` are merged.

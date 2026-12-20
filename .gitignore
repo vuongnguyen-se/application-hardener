@@ -1,0 +1,25 @@
+# secrets & local environment
+.env
+.env.*
+!.env.example
+
+# generated certificates and lab keys
+pki/out/
+
+# generated runtime artifacts
+reports/*.json
+!reports/.gitkeep
+*.log
+
+# python
+__pycache__/
+*.pyc
+
+# node
+node_modules/
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

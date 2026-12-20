@@ -1,0 +1,14 @@
+{
+  "name": "aegis-app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Aegis demo API - zero dependencies, runs behind the hardened edge",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
