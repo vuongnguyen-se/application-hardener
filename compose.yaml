@@ -15,6 +15,12 @@ services:
     ports:
       # Bound to loopback only: never reachable from the LAN.
       - "127.0.0.1:${EDGE_HTTP_PORT:-8080}:8080"
+      - "127.0.0.1:${EDGE_HTTPS_PORT:-8443}:8443"
+    volumes:
+      # TLS material from `aegis.ps1 certs`; read-only inside the container.
+      - ./pki/out:/etc/nginx/pki:ro
+      # JSON access log, shared with the audit and the observability profile.
+      - edge-logs:/var/log/nginx
     networks:
       - edge-net
       - app-net
@@ -59,3 +65,7 @@ networks:
   # Management plane (bastion). Declared now, used from phase 4.
   mgmt-net:
     driver: bridge
+
+volumes:
+  # Edge JSON access log (access.log), written by nginx as UID 101.
+  edge-logs:

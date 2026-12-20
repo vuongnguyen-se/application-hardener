@@ -55,8 +55,13 @@ function Assert-Env {
     }
 }
 
+# Native tools (docker, openssl) write progress to stderr. Under PS 5.1 with
+# 'Stop', a redirected run (CI, pipes) turns that into a fatal error, so these
+# helpers relax the preference locally and judge success by exit code only.
+
 function Invoke-Compose {
     param([string[]]$ComposeArgs)
+    $ErrorActionPreference = 'Continue'
     & docker compose -f $ComposeFile @ComposeArgs
     if ($LASTEXITCODE -ne 0) {
         Fail ("docker compose {0} failed (exit {1})" -f ($ComposeArgs -join ' '), $LASTEXITCODE)
@@ -68,11 +73,8 @@ function Invoke-Certs {
     $pkiDir = Join-Path $Root 'pki'
     $flags = ($CertArgs | Where-Object { $_ -eq '--force' }) -join ' '
     Write-Step 'Generating lab PKI in pki/out (alpine:3.20 + openssl)'
-    # openssl reports progress on stderr; under PS 5.1 'Stop' that would abort a
-    # redirected run, so judge success by the exit code only.
     $ErrorActionPreference = 'Continue'
     & docker run --rm -v "${pkiDir}:/pki" alpine:3.20 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh $flags"
-    $ErrorActionPreference = 'Stop'
     if ($LASTEXITCODE -ne 0) {
         Fail "certificate generation failed (exit $LASTEXITCODE)."
     }
@@ -117,6 +119,9 @@ switch ($Command) {
     'up' {
         Assert-Docker
         Assert-Env
+        if (-not (Test-Path -LiteralPath (Join-Path $Root 'pki\out\edge.crt'))) {
+            Invoke-Certs @()
+        }
         Write-Step 'Starting Aegis (build + detach)'
         Invoke-Compose @('up', '-d', '--build')
         Invoke-Compose @('ps')
