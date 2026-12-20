@@ -1,54 +1,323 @@
 'use strict';
 
-// Aegis app - phase 1 skeleton.
-// Phase 3 replaces this with the real API contract (see docs/api.md).
-
 const http = require('node:http');
+const crypto = require('node:crypto');
 
-const PORT = Number(process.env.PORT || 3080);
-const HOST = process.env.HOST || '0.0.0.0';
-const startedAt = Date.now();
+const MAX_BODY_BYTES = 4096;
+const MAX_TITLE_LENGTH = 120;
+const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
-function json(res, status, body) {
+class PayloadTooLargeError extends Error {
+  constructor() {
+    super('payload_too_large');
+  }
+}
+
+function getHeaderValue(header) {
+  if (Array.isArray(header)) {
+    return typeof header[0] === 'string' ? header[0] : '';
+  }
+  return typeof header === 'string' ? header : '';
+}
+
+function resolveRequestId(req) {
+  const candidate = getHeaderValue(req.headers['x-request-id']).trim();
+  if (REQUEST_ID_RE.test(candidate)) {
+    return candidate;
+  }
+  return crypto.randomUUID();
+}
+
+function resolveClientIp(req, trustProxy) {
+  const rawForwardedFor = getHeaderValue(req.headers['x-forwarded-for']).trim();
+  if (trustProxy && rawForwardedFor.length > 0) {
+    const firstIp = rawForwardedFor.split(',')[0].trim();
+    if (firstIp.length > 0) {
+      return { clientIp: firstIp, forwardedFor: rawForwardedFor };
+    }
+  }
+  return {
+    clientIp: req.socket?.remoteAddress || '',
+    forwardedFor: rawForwardedFor.length > 0 ? rawForwardedFor : null,
+  };
+}
+
+function hasValidBearer(authHeader, expectedToken) {
+  if (typeof expectedToken !== 'string' || expectedToken.length === 0) {
+    return false;
+  }
+  if (typeof authHeader !== 'string') {
+    return false;
+  }
+  const parts = authHeader.split(' ');
+  if (parts.length !== 2 || parts[0] !== 'Bearer' || parts[1].length === 0) {
+    return false;
+  }
+  // Hash both sides to fixed 32-byte buffers so timingSafeEqual never throws or leaks length.
+  const providedDigest = crypto.createHash('sha256').update(parts[1], 'utf8').digest();
+  const expectedDigest = crypto.createHash('sha256').update(expectedToken, 'utf8').digest();
+  return crypto.timingSafeEqual(providedDigest, expectedDigest);
+}
+
+function readBody(req, maxBytes = MAX_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const contentLengthHeader = getHeaderValue(req.headers['content-length']).trim();
+    if (contentLengthHeader.length > 0) {
+      const contentLength = Number(contentLengthHeader);
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        reject(new PayloadTooLargeError());
+        return;
+      }
+    }
+
+    const chunks = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    const cleanup = () => {
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('error', onError);
+    };
+
+    const onData = (chunk) => {
+      if (settled) return;
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        settled = true;
+        cleanup();
+        req.pause();
+        reject(new PayloadTooLargeError());
+        return;
+      }
+      chunks.push(chunk);
+    };
+
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(Buffer.concat(chunks, totalBytes));
+    };
+
+    const onError = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+  });
+}
+
+function sendJson(res, status, body, requestId, extraHeaders = {}, onFinish = null) {
   const payload = JSON.stringify(body);
-  res.writeHead(status, {
+  const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(payload),
     'Cache-Control': 'no-store',
-  });
+    'X-Content-Type-Options': 'nosniff',
+    'X-Request-ID': requestId,
+    ...extraHeaders,
+  };
+  if (typeof onFinish === 'function') {
+    res.once('finish', onFinish);
+  }
+  res.writeHead(status, headers);
   res.end(payload);
 }
 
-const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://localhost');
+function createServer({ token = '', trustProxy = false } = {}) {
+  const startedAt = Date.now();
+  const isTrustProxy = Boolean(trustProxy);
+  const items = [
+    { id: 1, title: 'edge tls configured', createdAt: '2026-12-20T00:00:00.000Z' },
+    { id: 2, title: 'internal network isolated', createdAt: '2026-12-20T00:00:00.000Z' },
+  ];
+  let nextId = items.length + 1;
 
-  if (req.method === 'GET' && url.pathname === '/api/health') {
-    json(res, 200, { status: 'ok', uptime: Math.round((Date.now() - startedAt) / 1000) });
-    return;
-  }
+  const allowedMethods = {
+    '/api/health': ['GET'],
+    '/api/items': ['GET', 'POST'],
+    '/api/whoami': ['GET'],
+  };
 
-  if (req.method === 'GET' && url.pathname === '/') {
-    const body = 'aegis ok\n';
-    res.writeHead(200, {
-      'Content-Type': 'text/plain; charset=utf-8',
-      'Content-Length': Buffer.byteLength(body),
+  const server = http.createServer(async (req, res) => {
+    const requestId = resolveRequestId(req);
+
+    req.on('error', () => {
+      if (!res.headersSent) {
+        sendJson(res, 400, { error: 'bad_request' }, requestId);
+      }
     });
-    res.end(body);
-    return;
-  }
 
-  json(res, 404, { error: 'not_found' });
-});
+    let url;
+    try {
+      url = new URL(req.url || '/', 'http://localhost');
+    } catch {
+      sendJson(res, 400, { error: 'bad_request' }, requestId);
+      return;
+    }
 
-server.listen(PORT, HOST, () => {
-  console.log(JSON.stringify({ msg: 'aegis app listening', host: HOST, port: PORT }));
-});
+    const methods = allowedMethods[url.pathname];
+    if (!methods) {
+      sendJson(res, 404, { error: 'not_found' }, requestId);
+      return;
+    }
 
-function shutdown(signal) {
-  console.log(JSON.stringify({ msg: 'shutting down', signal }));
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(1), 5000).unref();
+    if (!methods.includes(req.method)) {
+      sendJson(res, 405, { error: 'method_not_allowed' }, requestId, {
+        Allow: methods.join(', '),
+      });
+      return;
+    }
+
+    try {
+      if (url.pathname === '/api/health' && req.method === 'GET') {
+        sendJson(
+          res,
+          200,
+          {
+            status: 'ok',
+            uptime: Math.round((Date.now() - startedAt) / 1000),
+            requestId,
+          },
+          requestId
+        );
+        return;
+      }
+
+      if (url.pathname === '/api/whoami' && req.method === 'GET') {
+        const { clientIp, forwardedFor } = resolveClientIp(req, isTrustProxy);
+        sendJson(res, 200, { clientIp, requestId, forwardedFor }, requestId);
+        return;
+      }
+
+      if (url.pathname === '/api/items' && req.method === 'GET') {
+        sendJson(res, 200, { items }, requestId);
+        return;
+      }
+
+      if (url.pathname === '/api/items' && req.method === 'POST') {
+        if (!hasValidBearer(getHeaderValue(req.headers.authorization), token)) {
+          sendJson(res, 401, { error: 'unauthorized' }, requestId, {
+            'WWW-Authenticate': 'Bearer',
+          });
+          return;
+        }
+
+        let rawBody;
+        try {
+          rawBody = await readBody(req, MAX_BODY_BYTES);
+        } catch (err) {
+          if (err instanceof PayloadTooLargeError) {
+            sendJson(
+              res,
+              413,
+              { error: 'payload_too_large' },
+              requestId,
+              { Connection: 'close' },
+              () => {
+                setImmediate(() => req.destroy());
+              }
+            );
+            return;
+          }
+          sendJson(res, 400, { error: 'bad_request' }, requestId);
+          return;
+        }
+
+        let parsed;
+        try {
+          parsed = JSON.parse(rawBody.toString('utf8'));
+        } catch {
+          sendJson(res, 400, { error: 'invalid_json' }, requestId);
+          return;
+        }
+
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          sendJson(res, 400, { error: 'invalid_json' }, requestId);
+          return;
+        }
+
+        const keys = Object.keys(parsed);
+        if (keys.some((key) => key !== 'title')) {
+          sendJson(res, 400, { error: 'unknown_field' }, requestId);
+          return;
+        }
+
+        if (typeof parsed.title !== 'string') {
+          sendJson(res, 400, { error: 'invalid_title' }, requestId);
+          return;
+        }
+
+        const title = parsed.title.trim();
+        if (parsed.title.length > MAX_TITLE_LENGTH || title.length === 0) {
+          sendJson(res, 400, { error: 'invalid_title' }, requestId);
+          return;
+        }
+
+        const item = {
+          id: nextId++,
+          title,
+          createdAt: new Date().toISOString(),
+        };
+        items.push(item);
+        sendJson(res, 201, { item }, requestId);
+      }
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          msg: 'request_error',
+          requestId,
+          error: err instanceof Error ? err.name : 'unknown_error',
+        })
+      );
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: 'internal_error' }, requestId);
+      }
+    }
+  });
+
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 15_000;
+  server.keepAliveTimeout = 5_000;
+
+  return server;
 }
 
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
+if (require.main === module) {
+  const port = Number(process.env.PORT || 3080);
+  const host = process.env.HOST || '0.0.0.0';
+  const token = process.env.API_TOKEN || '';
+  const trustProxy = process.env.TRUST_PROXY === '1';
+
+  const server = createServer({ token, trustProxy });
+
+  server.listen(port, host, () => {
+    console.log(JSON.stringify({ msg: 'aegis app listening', host, port, trustProxy }));
+  });
+
+  function shutdown(signal) {
+    console.log(JSON.stringify({ msg: 'shutting down', signal }));
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(1), 5000).unref();
+  }
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('unhandledRejection', (err) => {
+    console.error(
+      JSON.stringify({
+        msg: 'unhandled_rejection',
+        error: err instanceof Error ? err.name : 'unknown_error',
+      })
+    );
+    process.exit(1);
+  });
+}
+
+module.exports = { createServer };

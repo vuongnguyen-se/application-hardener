@@ -1,6 +1,6 @@
 ---
 title: "Phase 3: App Behind the Proxy"
-status: todo
+status: in-progress
 ---
 
 # Phase 3: App Behind the Proxy
@@ -70,14 +70,14 @@ leaks nothing in headers or errors.
 
 ## Todo
 
-- [ ] P3-01 `createServer` + routing + JSON helpers
-- [ ] P3-02 Bearer auth with constant-time compare; token never logged
-- [ ] P3-03 Body cap 4 KiB + input validation + JSON-only errors
-- [ ] P3-04 X-Request-ID / X-Forwarded-For handling behind `TRUST_PROXY`
-- [ ] P3-05 `node --test` suite (>= 10 cases incl. no `X-Powered-By`)
-- [ ] P3-06 Hardened Dockerfile (non-root, read-only, cap_drop, healthcheck)
-- [ ] P3-07 Compose `app` block: `expose` only, `app-net` only
-- [ ] P3-08 `docs/api.md`
+- [x] P3-01 `createServer` + routing + JSON helpers
+- [x] P3-02 Bearer auth with constant-time compare; token never logged
+- [x] P3-03 Body cap 4 KiB + input validation + JSON-only errors
+- [ ] P3-04 X-Request-ID / X-Forwarded-For handling behind `TRUST_PROXY` (implemented & unit-tested; edge curl pending Docker)
+- [x] P3-05 `node --test` suite (>= 10 cases incl. no `X-Powered-By`) (12/12 passing)
+- [ ] P3-06 Hardened Dockerfile (non-root, read-only, cap_drop, healthcheck) (file updated; container check pending Docker)
+- [ ] P3-07 Compose `app` block: `expose` only, `app-net` only (file updated; runtime check pending Docker)
+- [x] P3-08 `docs/api.md`
 
 ## Success Criteria (mechanical)
 

@@ -1,0 +1,96 @@
+# Aegis API Contract
+
+Zero-dependency Node.js 22 HTTP API running behind the Nginx edge on the internal
+`app-net` network (`app:3080`, never published to the host).
+
+> **Persistence warning**: Items are stored **in memory only** and seeded on startup.
+> Any items created via `POST /api/items` are **lost when the process or container restarts**.
+
+## Endpoints
+
+| Method | Path | Auth | Request body | Success response |
+|---|---|---|---|---|
+| `GET` | `/api/health` | None | None | `200 { "status": "ok", "uptime": <seconds>, "requestId": "<id>" }` |
+| `GET` | `/api/items` | None | None | `200 { "items": [{ "id", "title", "createdAt" }, ...] }` |
+| `POST` | `/api/items` | `Authorization: Bearer <API_TOKEN>` | `{ "title": "<1..120 chars>" }` (max 4 KiB, no extra fields) | `201 { "item": { "id", "title", "createdAt" } }` |
+| `GET` | `/api/whoami` | None | None | `200 { "clientIp": "<ip>", "requestId": "<id>", "forwardedFor": "<header\|null>" }` |
+
+## Error Codes
+
+All responses are JSON (`Content-Type: application/json; charset=utf-8`). No stack traces,
+tokens, `X-Powered-By`, or `Server` headers are returned by the app.
+
+| Status | Body | When |
+|---|---|---|
+| `400` | `{ "error": "invalid_json" }` | Empty/malformed JSON or non-object JSON body |
+| `400` | `{ "error": "invalid_title" }` | Missing `title`, non-string, blank after trim, or length > 120 chars |
+| `400` | `{ "error": "unknown_field" }` | Any JSON key other than `title` |
+| `400` | `{ "error": "bad_request" }` | Malformed request URL or request stream error |
+| `401` | `{ "error": "unauthorized" }` | Missing, malformed, or wrong Bearer token (also returned when `API_TOKEN` is empty) |
+| `404` | `{ "error": "not_found" }` | Unknown path (including `/`) |
+| `405` | `{ "error": "method_not_allowed" }` | Unsupported HTTP method on a known path (includes `Allow` header) |
+| `413` | `{ "error": "payload_too_large" }` | Request body exceeds 4 KiB (4096 bytes) |
+| `500` | `{ "error": "internal_error" }` | Unexpected server error |
+
+## Response Headers & Proxy Behavior
+
+- Every response sets:
+  - `Content-Type: application/json; charset=utf-8`
+  - `Cache-Control: no-store`
+  - `X-Content-Type-Options: nosniff`
+  - `X-Request-ID: <id>` (reuses valid incoming `X-Request-ID`, otherwise generates a UUID)
+- When `TRUST_PROXY=1`, `GET /api/whoami` reports the first comma-separated IP from
+  `X-Forwarded-For` as `clientIp` (falling back to the socket address). When `TRUST_PROXY`
+  is not `1`, `X-Forwarded-For` is ignored for `clientIp`.
+- Because `TRUST_PROXY=1` trusts the first IP in `X-Forwarded-For`, the reverse proxy
+  (`edge`) must overwrite client-supplied `X-Forwarded-For` rather than blindly appending
+  to untrusted input.
+- HTTP timeouts: `headersTimeout = 10s`, `requestTimeout = 15s`, `keepAliveTimeout = 5s`.
+- Auth comparison hashes both tokens with SHA-256 and compares fixed 32-byte buffers using
+  `crypto.timingSafeEqual`. `API_TOKEN` is never logged or echoed.
+- Note: `API_TOKEN` is passed via Compose environment for this lab; use Docker secrets or
+  a secret manager in production.
+
+## curl Examples Through the Edge
+
+### Current edge (Phase 1, HTTP `8080`)
+
+```powershell
+# Health check with request ID
+curl.exe -s -i -H "X-Request-ID: smoke-1" http://localhost:8080/api/health
+
+# Whoami through edge
+curl.exe -s http://localhost:8080/api/whoami
+
+# List items
+curl.exe -s http://localhost:8080/api/items
+
+# Create item (401 without token)
+curl.exe -s -o NUL -w "%{http_code}\n" -X POST `
+  -H "Content-Type: application/json" `
+  -d '{"title":"hello"}' `
+  http://localhost:8080/api/items
+
+# Create item (201 with Bearer token)
+curl.exe -s -i -X POST `
+  -H "Content-Type: application/json" `
+  -H "Authorization: Bearer $env:API_TOKEN" `
+  -d '{"title":"from edge"}' `
+  http://localhost:8080/api/items
+```
+
+### After Phase 2 integrates (HTTPS `8443`)
+
+```powershell
+curl.exe -s -o NUL -w "%{http_code}\n" -X POST --cacert pki/out/ca.crt `
+  -H "Content-Type: application/json" `
+  -d '{"title":"x"}' `
+  https://localhost:8443/api/items
+
+curl.exe -s -i -X POST --cacert pki/out/ca.crt `
+  -H "Content-Type: application/json" `
+  -H "Authorization: Bearer $env:API_TOKEN" `
+  -H "X-Request-ID: tls-smoke-1" `
+  -d '{"title":"x"}' `
+  https://localhost:8443/api/items
+```
