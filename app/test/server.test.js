@@ -18,6 +18,17 @@ import http from 'node:http';
 const originalCreateServer = http.createServer;
 http.createServer = function patchedCreateServer(...args) {
   const server = originalCreateServer.apply(this, args);
+  server.once('listening', () => {
+    for (const signal of ['SIGTERM', 'SIGINT']) {
+      process.on(signal, () => process.send({ type: 'signal', signal }));
+    }
+  });
+  let closeCalls = 0;
+  const originalClose = server.close;
+  server.close = function (...args) {
+    process.send({ type: 'server_close', count: ++closeCalls });
+    return originalClose.apply(this, args);
+  };
   server.on('request', (req) => {
     if (req.method !== 'POST' || req.url !== '/api/items') return;
     const contentLength = Number(req.headers['content-length']);
@@ -1012,7 +1023,9 @@ function createChildHarness({ useIpcHook = false, hookSource = null } = {}) {
   let spawnError = null;
   let sigtermSentAt = null;
   let listeningPort = null;
-  let shutdownSeen = false;
+  const shutdownSignals = [];
+  const receivedSignals = [];
+  let closeCalls = 0;
   let partialBodyInfo = null;
 
   const track = (resource) => {
@@ -1090,7 +1103,9 @@ function createChildHarness({ useIpcHook = false, hookSource = null } = {}) {
         (stage) =>
           new Error(`stage "${stage}" failed: child exited early (code=${code}, signal=${signal})`)
       );
-      resolve(exitInfo);
+    });
+    child.once('close', () => {
+      resolve({ ...exitInfo, stdout, stderr, shutdownSignals, receivedSignals, closeCalls });
     });
   });
 
@@ -1114,7 +1129,7 @@ function createChildHarness({ useIpcHook = false, hookSource = null } = {}) {
           listeningPort = entry.port;
         }
         if (entry.msg === 'shutting down') {
-          shutdownSeen = true;
+          shutdownSignals.push(entry.signal);
         }
       } catch {
         // Ignore non-JSON lines.
@@ -1129,6 +1144,11 @@ function createChildHarness({ useIpcHook = false, hookSource = null } = {}) {
 
   if (useHook) {
     child.on('message', (msg) => {
+      if (msg?.type === 'signal') {
+        receivedSignals.push(msg.signal);
+        notifyWaiters();
+      }
+      if (msg?.type === 'server_close') closeCalls = msg.count;
       if (msg && msg.type === 'partial_body' && partialBodyInfo === null) {
         partialBodyInfo = msg;
         notifyWaiters();
@@ -1136,11 +1156,11 @@ function createChildHarness({ useIpcHook = false, hookSource = null } = {}) {
     });
   }
 
-  const sendSigterm = () => {
+  const sendSignal = (signal) => {
     if (sigtermSentAt === null) {
       sigtermSentAt = performance.now();
     }
-    child.kill('SIGTERM');
+    child.kill(signal);
     return performance.now();
   };
 
@@ -1192,7 +1212,10 @@ function createChildHarness({ useIpcHook = false, hookSource = null } = {}) {
   return {
     child,
     track,
-    sendSigterm,
+    sendSigterm: () => sendSignal('SIGTERM'),
+    sendSignal,
+    waitForSignal: (index, signal) =>
+      addWaiter(`signal ${index + 1} (${signal})`, 2000, () => receivedSignals[index]),
     cleanup,
     exited,
     waitForListening: (timeoutMs = 3000) =>
@@ -1200,7 +1223,7 @@ function createChildHarness({ useIpcHook = false, hookSource = null } = {}) {
     waitForPartialBody: (timeoutMs = 3000) =>
       addWaiter('partial_body', timeoutMs, () => (partialBodyInfo === null ? undefined : partialBodyInfo)),
     waitForShutdown: (timeoutMs = 3000) =>
-      addWaiter('shutting_down', timeoutMs, () => (shutdownSeen ? true : undefined)),
+      addWaiter('shutting_down', timeoutMs, () => (shutdownSignals.length ? true : undefined)),
   };
 }
 
@@ -1454,6 +1477,17 @@ test('R8/R15/T11: abrupt socket destroy with two active requests on one socket c
   assert.equal(health.status, 200);
 });
 
+function partialPipeline(port, token) {
+  const body1 = JSON.stringify({ title: 'one' });
+  const body2 = JSON.stringify({ title: 'two' });
+  const body3 = JSON.stringify({ title: 'three' });
+  const firstPart =
+    `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body1)}\r\n\r\n${body1}` +
+    `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body2)}\r\n\r\n${body2}` +
+    `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body3)}\r\n\r\n${body3.slice(0, 10)}`;
+  return { firstPart, body3 };
+}
+
 test('T12: three pipelined POSTs with partial third body all finish 201 in order during shutdown', { timeout: 5000 }, async (t) => {
   const tracker = new Map();
   const server = createServer({ token: TEST_TOKEN, trustProxy: true, _inFlightBySocket: tracker });
@@ -1475,13 +1509,7 @@ test('T12: three pipelined POSTs with partial third body all finish 201 in order
     }
   });
 
-  const body1 = JSON.stringify({ title: 'one' });
-  const body2 = JSON.stringify({ title: 'two' });
-  const body3 = JSON.stringify({ title: 'three' });
-  const firstPart =
-    `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body1)}\r\n\r\n${body1}` +
-    `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body2)}\r\n\r\n${body2}` +
-    `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body3)}\r\n\r\n${body3.slice(0, 10)}`;
+  const { firstPart, body3 } = partialPipeline(port, TEST_TOKEN);
 
   const rawResponse = await new Promise((resolve, reject) => {
     const chunks = [];
@@ -1661,11 +1689,11 @@ test('T16: SIGTERM with no active requests exits 0 promptly', {
 function runTempFixture(t, filePath, { watchdogMs = 2500 } = {}) {
   return new Promise((resolve, reject) => {
     const start = performance.now();
-    // Clear NODE_TEST_CONTEXT so nested `node --test` runs instead of skipping recursively.
+    // Run each fixture as a standalone node:test program with its own reporter.
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
-    // Pass basename + cwd so Windows backslashes are never parsed as node --test glob escapes.
-    const child = spawn(process.execPath, ['--test', path.basename(filePath)], {
+    // The watchdog owns the process executing the fixture on both POSIX and Windows.
+    const child = spawn(process.execPath, [path.basename(filePath)], {
       cwd: path.dirname(filePath),
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -1697,9 +1725,10 @@ function runTempFixture(t, filePath, { watchdogMs = 2500 } = {}) {
       clearTimeout(timer);
       reject(err);
     });
-    child.on('exit', (code, signal) => {
+    child.once('close', (code, signal) => {
       clearTimeout(timer);
       resolve({
+        runnerPid: child.pid,
         code,
         signal,
         timedOut,
@@ -1709,6 +1738,26 @@ function runTempFixture(t, filePath, { watchdogMs = 2500 } = {}) {
     });
   });
 }
+
+test('T27: watchdog stops the process executing the fixture', { timeout: 10000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-t27-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'watchdog.test.js');
+  const marker = path.join(dir, 'started.json');
+  fs.writeFileSync(file, `
+    const fs = require('node:fs');
+    fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ pid: process.pid, run: __filename }));
+    setTimeout(() => process.exit(2), 6000);
+  `);
+  const result = await runTempFixture(t, file, { watchdogMs: 2000 });
+  assert.ok(fs.existsSync(marker), 'watchdog fired before fixture started');
+  const started = JSON.parse(fs.readFileSync(marker, 'utf8'));
+  assert.equal(started.run, file);
+  assert.equal(result.timedOut, true);
+  t.diagnostic(`runnerPid=${result.runnerPid} fixturePid=${started.pid} elapsed=${result.elapsedMs}ms`);
+  assert.equal(result.runnerPid, started.pid);
+  assert.throws(() => process.kill(started.pid, 0), { code: 'ESRCH' });
+});
 
 test('T17: R13 failing/timed-out T12 and T14 fixtures self-exit cleanly without hanging node:test', { timeout: 10_000 }, async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-t17-'));
@@ -1723,6 +1772,7 @@ const net = require('node:net');
 const { createServer } = require(${serverImport});
 const TOKEN = ${JSON.stringify(TEST_TOKEN)};
 ${createServerHarness.toString()}
+${partialPipeline.toString()}
 `;
 
   const t14TimeoutFixture = path.join(tmpDir, 't14-timeout.test.js');
@@ -1771,14 +1821,22 @@ test('fixture-t12-timeout', { timeout: 400 }, async (t) => {
   const harness = createServerHarness(t, server);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
-  let thirdSeenResolve;
-  const thirdSeen = new Promise((resolve) => { thirdSeenResolve = resolve; });
-  harness.addListener(server, 'request', () => {});
-  const body = JSON.stringify({ title: 'one' });
-  const raw = 'POST /api/items HTTP/1.1\\r\\nHost: 127.0.0.1:' + port + '\\r\\nAuthorization: Bearer ' + TOKEN + '\\r\\nContent-Type: application/json\\r\\nContent-Length: ' + Buffer.byteLength(body) + '\\r\\n\\r\\n' + body;
-  const socket = harness.track(net.createConnection({ host: '127.0.0.1', port }, () => socket.write(raw)));
+  const sockets = [];
+  harness.addListener(server, 'request', (req) => {
+    sockets.push(req.socket);
+    if (sockets.length === 3) {
+      req.once('data', (chunk) => {
+        assert.equal(new Set(sockets).size, 1);
+        assert.ok(chunk.length > 0 && chunk.length < Number(req.headers['content-length']));
+        assert.equal(req.complete, false);
+        console.log('T26_THIRD_BODY_PARTIAL');
+      });
+    }
+  });
+  const { firstPart } = partialPipeline(port, TOKEN);
+  const socket = harness.track(net.createConnection({ host: '127.0.0.1', port }, () => socket.write(firstPart)));
   socket.on('error', () => {});
-  await thirdSeen;
+  await new Promise(() => {});
 });
 `
   );
@@ -1810,7 +1868,9 @@ test('fixture-early-assertion', { timeout: 1000 }, async (t) => {
 
   const r12 = await runTempFixture(t, t12TimeoutFixture);
   assert.equal(r12.timedOut, false, 'T12 timeout fixture hung past watchdog');
-  assert.notEqual(r12.code, 0);
+  assert.match(r12.output, /T26_THIRD_BODY_PARTIAL/, 'third POST never reached partial-body stage');
+  assert.equal(r12.signal, null);
+  assert.equal(r12.code, 1);
   assert.match(r12.output, /testTimeoutFailure|timed out/);
 
   const rEarly = await runTempFixture(t, earlyFailFixture);
@@ -2093,173 +2153,187 @@ test('T20: keep-alive socket reuse keeps tracker empty and close listener count 
   t.diagnostic(`T20 connCount=${connCount} closeListeners=${baselineCloseListeners} trackerSize=${tracker.size}`);
 });
 
-test('T21: three partial sockets during shutdown aborting one still finishes other two without creating aborted item', { timeout: 5000 }, async (t) => {
-  const tracker = new Map();
-  const server = createServer({ token: TEST_TOKEN, trustProxy: true, _inFlightBySocket: tracker });
-  const harness = createServerHarness(t, server);
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
+const titles = ['alpha', 'bravo', 'charlie'];
+for (const first of titles) {
+  for (const second of titles.filter(title => title !== first)) {
+    const order = [first, second, titles.find(title => title !== first && title !== second)];
+    test(`T21/T23: abort bravo during shutdown after arrival order ${order.join(', ')}`, { timeout: 5000 }, async (t) => {
+      const tracker = new Map();
+      const server = createServer({ token: TEST_TOKEN, trustProxy: true, _inFlightBySocket: tracker });
+      const harness = createServerHarness(t, server);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address();
 
-  const titles = ['alpha', 'bravo', 'charlie'];
-  let seenCount = 0;
-  let allSeenResolve;
-  const allSeen = new Promise((resolve) => {
-    allSeenResolve = resolve;
-  });
-  const serverReqs = [];
-  let abortedReqClosedResolve;
-  const abortedReqClosed = new Promise((resolve) => {
-    abortedReqClosedResolve = resolve;
-  });
-
-  harness.addListener(server, 'request', (req) => {
-    const idx = serverReqs.length;
-    serverReqs.push(req);
-    if (idx === 1) {
-      req.once('close', () => abortedReqClosedResolve());
-    }
-    req.once('data', () => {
-      seenCount += 1;
-      if (seenCount === titles.length) {
-        allSeenResolve();
-      }
-    });
-  });
-
-  const clients = titles.map((title) => {
-    const body = JSON.stringify({ title });
-    const req = harness.track(
-      http.request({
-        hostname: '127.0.0.1',
-        port,
-        path: '/api/items',
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(body),
-          Authorization: `Bearer ${TEST_TOKEN}`,
-        },
-      })
-    );
-    const response = new Promise((resolve, reject) => {
-      req.on('response', (incoming) => {
-        const chunks = [];
-        incoming.on('data', (c) => chunks.push(c));
-        incoming.on('end', () => resolve({ status: incoming.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }));
+      const arrivals = [];
+      const partial = new Map(order.map(id => [id, Promise.withResolvers()]));
+      const aborted = Promise.withResolvers();
+      harness.addListener(server, 'request', (req) => {
+        const id = req.headers['x-request-id'];
+        if (id === 'bravo') req.once('close', () => aborted.resolve(req.complete));
+        req.once('data', () => {
+          arrivals.push(id);
+          partial.get(id).resolve();
+        });
       });
-      req.on('error', reject);
+      const clients = new Map();
+      for (const title of order) {
+        const body = JSON.stringify({ title });
+        const req = harness.track(
+          http.request({
+            hostname: '127.0.0.1',
+            port,
+            path: '/api/items',
+            method: 'POST',
+            headers: {
+              'X-Request-ID': title,
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(body),
+              Authorization: `Bearer ${TEST_TOKEN}`,
+            },
+          })
+        );
+        const response = new Promise((resolve, reject) => {
+          req.on('response', (incoming) => {
+            const chunks = [];
+            incoming.on('data', (c) => chunks.push(c));
+            incoming.on('end', () => resolve({ status: incoming.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }));
+          });
+          req.on('error', reject);
+        });
+        response.catch(() => {});
+        req.write(body.slice(0, 10));
+        clients.set(title, { req, body, response });
+        await partial.get(title).promise;
+      }
+      assert.deepEqual(arrivals, order);
+      const closing = harness.beginClose();
+      clients.get('bravo').req.destroy();
+      assert.equal(await aborted.promise, false);
+      const ids = [];
+      for (const title of ['alpha', 'charlie']) {
+        const { req, body, response } = clients.get(title);
+        req.end(body.slice(10));
+        const res = await response;
+        assert.equal(res.status, 201);
+        assert.equal(res.body.item.title, title);
+        ids.push(res.body.item.id);
+      }
+      await closing;
+      assert.deepEqual(ids.sort(), [3, 4]);
+      assert.equal(tracker.size, 0);
     });
-    response.catch(() => {});
-    req.write(body.slice(0, 10));
-    return { title, body, req, response };
-  });
+  }
+}
 
-  await allSeen;
-  const closing = harness.beginClose();
-
-  // Abort socket #2 ("bravo") mid-body during shutdown.
-  clients[1].req.destroy();
-  await abortedReqClosed;
-  await new Promise((resolve) => setImmediate(resolve));
-
-  clients[0].req.end(clients[0].body.slice(10));
-  clients[2].req.end(clients[2].body.slice(10));
-  const [res0, res2] = await Promise.all([clients[0].response, clients[2].response]);
-  await closing;
-
-  assert.equal(res0.status, 201);
-  assert.equal(res0.body.item.title, 'alpha');
-  assert.equal(res2.status, 201);
-  assert.equal(res2.body.item.title, 'charlie');
-  // Seeded items occupy IDs 1..2; receiving strictly IDs {3, 4} proves the aborted POST created no item.
-  const createdIds = [res0.body.item.id, res2.body.item.id].sort((a, b) => a - b);
-  assert.deepEqual(createdIds, [3, 4]);
-  assert.equal(tracker.size, 0);
-});
-
-test('T22: repeated SIGTERM keeps deadline anchored to first signal', {
-  skip: process.platform === 'win32' ? 'POSIX SIGTERM requires Linux/Unix' : false,
-  timeout: 15_000,
-}, async (t) => {
-  // Case A: completes within deadline after repeated SIGTERM -> 201 and exit 0.
-  const procA = createChildHarness({ useIpcHook: true });
-  t.after(() => procA.cleanup());
-  const portA = await procA.waitForListening();
-  const bodyA = JSON.stringify({ title: 'double-sigterm-ok' });
-
-  const reqA = procA.track(
-    http.request({
-      hostname: '127.0.0.1',
-      port: portA,
-      path: '/api/items',
-      method: 'POST',
+for (const [scenario, secondSignal, stalled] of [
+  ['T24-A', 'SIGTERM', false],
+  ['T24-B', 'SIGTERM', true],
+  ['T25', 'SIGINT', false],
+]) {
+  test(`T22/${scenario}: ${secondSignal} during shutdown, stalled=${stalled}`, {
+    skip: process.platform === 'win32' && 'POSIX signals require Linux/Unix',
+    timeout: 10000,
+  }, async (t) => {
+    const proc = createChildHarness({ useIpcHook: true });
+    t.after(() => proc.cleanup());
+    const port = await proc.waitForListening();
+    const body = JSON.stringify({ title: scenario });
+    const req = proc.track(http.request({
+      hostname: '127.0.0.1', port, path: '/api/items', method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(bodyA),
+        'Content-Length': Buffer.byteLength(body),
         Authorization: `Bearer ${TEST_TOKEN}`,
       },
-    })
-  );
-  const resPromiseA = new Promise((resolve, reject) => {
-    reqA.on('response', (incoming) => {
-      const chunks = [];
-      incoming.on('data', (c) => chunks.push(c));
-      incoming.on('end', () => resolve({ status: incoming.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }));
+    }));
+    const response = new Promise((resolve, reject) => {
+      req.on('error', reject);
+      req.on('response', res => {
+        const chunks = [];
+        res.on('data', chunk => chunks.push(chunk));
+        res.on('error', reject);
+        res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString() }));
+      });
     });
-    reqA.on('error', reject);
+    response.catch(() => {});
+    req.write(body.slice(0, 8));
+    await proc.waitForPartialBody();
+    proc.sendSigterm();
+    assert.equal(await proc.waitForSignal(0, 'SIGTERM'), 'SIGTERM');
+    await proc.waitForShutdown();
+    if (stalled) await new Promise(resolve => setTimeout(resolve, 1500));
+    proc.sendSignal(secondSignal);
+    assert.equal(await proc.waitForSignal(1, secondSignal), secondSignal);
+    if (!stalled) {
+      req.end(body.slice(8));
+      const res = await response;
+      assert.equal(res.status, 201);
+      assert.equal(JSON.parse(res.text).item.title, scenario);
+    }
+    const result = await proc.exited;
+    assert.deepEqual(result.receivedSignals, ['SIGTERM', secondSignal]);
+    assert.deepEqual(result.shutdownSignals, ['SIGTERM']);
+    assert.equal(result.closeCalls, 1);
+    assert.equal(result.signal, null);
+    assert.equal(result.code, stalled ? 1 : 0);
+    t.diagnostic(`signals=${result.receivedSignals} shutdown=${result.shutdownSignals} exit=${result.code} elapsed=${Math.round(result.elapsedMs)}ms`);
+    if (stalled) assert.ok(result.elapsedMs >= 4500 && result.elapsedMs <= 5500);
+    else assert.ok(result.elapsedMs < 5000);
   });
-  resPromiseA.catch(() => {});
+}
 
-  reqA.write(bodyA.slice(0, 12));
-  await procA.waitForPartialBody();
-
-  const shutdownWaitA = procA.waitForShutdown();
-  const t1A = procA.sendSigterm();
-  await shutdownWaitA;
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  const t2A = procA.sendSigterm();
-
-  reqA.end(bodyA.slice(12));
-  const [resA, exitA] = await Promise.all([resPromiseA, procA.exited]);
-  const elapsedA = Math.round(exitA.elapsedMs);
-  assert.equal(resA.status, 201);
-  assert.equal(resA.body.item.title, 'double-sigterm-ok');
-  assert.equal(exitA.code, 0);
-  assert.equal(exitA.signal, null);
-  assert.ok(exitA.elapsedMs < 5000);
-
-  // Case B: stalled POST held open across repeated SIGTERM at +1500ms -> still exits 1 at ~5s from 1st signal.
-  const procB = createChildHarness({ useIpcHook: true });
-  t.after(() => procB.cleanup());
-  const portB = await procB.waitForListening();
-  const sockB = procB.track(net.createConnection({ host: '127.0.0.1', port: portB }));
-  await new Promise((resolve, reject) => {
-    sockB.once('connect', resolve);
-    sockB.once('error', reject);
+for (const finishFirst of [true, false]) {
+  test(`T28: pipelined responses, ${finishFirst ? 'finish before close' : 'close before finish'}`, { timeout: 5000 }, async (t) => {
+    const changes = [];
+    class RecordingMap extends Map {
+      set(socket, count) {
+        changes.push(count);
+        return super.set(socket, count);
+      }
+      delete(socket) {
+        if (this.has(socket)) changes.push(0);
+        return super.delete(socket);
+      }
+    }
+    const tracker = new RecordingMap();
+    const server = createServer({ token: TEST_TOKEN, _inFlightBySocket: tracker });
+    const harness = createServerHarness(t, server);
+    const held = Promise.withResolvers();
+    const partial = Promise.withResolvers();
+    const closed = Promise.withResolvers();
+    let requests = 0;
+    server.prependListener('request', (req, res) => {
+      if (++requests === 1) {
+        const end = res.end.bind(res);
+        res.end = (...args) => {
+          held.resolve(() => end(...args));
+          return res;
+        };
+      } else {
+        req.once('data', () => partial.resolve(req.socket));
+      }
+    });
+    server.once('connection', socket => socket.once('close', closed.resolve));
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const client = harness.track(net.createConnection({ host: '127.0.0.1', port }));
+    client.on('error', () => {});
+    client.write('GET /api/health HTTP/1.1\r\nHost: localhost\r\n\r\n' +
+      `POST /api/items HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer ${TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: 25\r\n\r\n{"title":`);
+    const finish = await held.promise;
+    const socket = await partial.promise;
+    assert.deepEqual(changes, [1, 2]);
+    if (finishFirst) {
+      const data = new Promise(resolve => client.once('data', resolve));
+      finish();
+      await data;
+      assert.equal(tracker.get(socket), 1);
+    }
+    client.destroy();
+    await closed.promise;
+    if (!finishFirst) finish();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(changes, finishFirst ? [1, 2, 1, 0] : [1, 2, 0]);
+    assert.equal(tracker.size, 0);
   });
-  sockB.on('error', () => {});
-  sockB.write(
-    `POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:${portB}\r\nAuthorization: Bearer ${TEST_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"title":"stalled2`
-  );
-  await procB.waitForPartialBody();
-
-  const shutdownWaitB = procB.waitForShutdown();
-  const t1B = procB.sendSigterm();
-  await shutdownWaitB;
-  await new Promise((resolve) => setTimeout(resolve, 1500));
-  const t2B = procB.sendSigterm();
-
-  const exitB = await procB.exited;
-  const elapsedB = Math.round(exitB.elapsedMs);
-  const sinceSecondB = Math.round(elapsedB - (t2B - t1B));
-  t.diagnostic(
-    `T22 caseA: delta=${Math.round(t2A - t1A)}ms exit=${exitA.code} elapsed=${elapsedA}ms | caseB: delta=${Math.round(t2B - t1B)}ms exit=${exitB.code} elapsedFromFirst=${elapsedB}ms elapsedFromSecond=${sinceSecondB}ms`
-  );
-
-  assert.equal(exitB.code, 1);
-  assert.equal(exitB.signal, null);
-  assert.ok(
-    exitB.elapsedMs >= 4500 && exitB.elapsedMs <= 5500,
-    `expected exit ~5000ms from first SIGTERM (second signal must not extend), got ${elapsedB}ms`
-  );
-});
+}
