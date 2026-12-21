@@ -65,6 +65,9 @@ networks:
   app-net:
     driver: bridge
     internal: true
+    # Keep the Docker host off this bridge as well as disabling egress.
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
   # Management plane (bastion). Declared now, used from phase 4.
   mgmt-net:
     driver: bridge

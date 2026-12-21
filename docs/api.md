@@ -30,7 +30,7 @@ tokens, `X-Powered-By`, or `Server` headers are returned by the app.
 | `404` | `{ "error": "not_found" }` | Unknown path (including `/`) |
 | `405` | `{ "error": "method_not_allowed" }` | Unsupported HTTP method on a known path (includes `Allow` header) |
 | `413` | `{ "error": "payload_too_large" }` | Request body exceeds 4 KiB (4096 bytes) |
-| `417` | `{ "error": "expectation_failed" }` | Unsupported HTTP/1.1 expectation |
+| `417` | `{ "error": "expectation_failed" }` | Unsupported or mixed HTTP/1.1 expectations. Only a single `100-continue` is accepted (case-insensitive). The app closes the connection after 417. |
 | `500` | `{ "error": "internal_error" }` | Unexpected server error |
 
 ## Response Headers & Proxy Behavior

@@ -330,8 +330,21 @@ function createServer({ token = '', trustProxy = false, _inFlightBySocket = null
     }
   });
 
-  server.on('checkExpectation', (req, res) => {
-    sendJson(res, 417, { error: 'expectation_failed' }, resolveRequestId(req));
+  function rejectExpectation(req, res) {
+    // The client may withhold its body. Never reuse that connection.
+    sendJson(res, 417, { error: 'expectation_failed' }, resolveRequestId(req), {
+      Connection: 'close',
+    });
+  }
+
+  server.on('checkExpectation', rejectExpectation);
+  server.on('checkContinue', (req, res) => {
+    // Node also dispatches mixed expectation lists to checkContinue.
+    if (req.headers.expect.trim().toLowerCase() !== '100-continue') {
+      return rejectExpectation(req, res);
+    }
+    res.writeContinue();
+    server.emit('request', req, res);
   });
 
   server.on('connection', (socket) => {
