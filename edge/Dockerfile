@@ -14,5 +14,6 @@ USER 101
 
 COPY nginx.conf /etc/nginx/nginx.conf
 COPY conf.d/ /etc/nginx/conf.d/
+COPY snippets/ /etc/nginx/snippets/
 
 EXPOSE 8080 8443
