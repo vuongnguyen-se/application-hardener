@@ -75,8 +75,8 @@ leaks nothing in headers or errors.
 - [x] P3-03 Body cap 4 KiB + input validation + JSON-only errors
 - [x] P3-04 X-Request-ID / X-Forwarded-For handling behind `TRUST_PROXY` (T8 verified through real Nginx on loopback)
 - [x] P3-05 `node --test` suite (>= 10 cases incl. no `X-Powered-By`) (Ubuntu 48 passed; Windows 40 passed, 8 POSIX skips)
-- [ ] P3-06 Hardened Dockerfile (non-root, read-only, cap_drop, healthcheck) (file updated; container check pending Docker)
-- [ ] P3-07 Compose `app` block: `expose` only, `app-net` only (file updated; runtime check pending Docker)
+- [x] P3-06 Hardened Dockerfile (non-root, read-only, cap_drop, healthcheck) (T35 passed)
+- [x] P3-07 Compose `app` block: `expose` only, `app-net` only (T35 passed)
 - [x] P3-08 `docs/api.md` (HTTP examples verified on PowerShell 5.1; T36 follows P2)
 
 ## Review evidence for R20-R25 (21 December 2026)
@@ -88,7 +88,7 @@ leaks nothing in headers or errors.
 | T27/T29, watchdog | The direct fixture PID matched the managed PID. Windows Node 22.13.0 reported PID 28248, timedOut=true, code=null, SIGKILL, 2023 ms. Ubuntu Node 22.22.1 reported PID 590, timedOut=true, code=null, SIGKILL, 2012 ms. In the Ubuntu control with only the watchdog kill removed, PID 478 reported timedOut=true, code=2, signal=null, 6132 ms and the test failed. T17/T26 exited with code 1 before watchdog intervention. |
 | T33, HTTP examples | PowerShell 5.1 sent ASCII JSON through stdin to Nginx 1.28.3 on port 8080. Missing token returned 401, authorized POST returned 201, and GET included item 3 with title `from edge`. |
 | T8, proxy | Standalone Nginx used the repository proxy directives with a loopback upstream and temporary runtime paths. Health returned 200 and `p3-health` in header and body. Both whoami requests returned 200, IDs `p3-who-1` and `p3-who-2` matched in header and body, and both IP fields matched the access-log peer 127.0.0.1, including with client XFF 203.0.113.9. |
-| T35, container runtime | Pending. Docker CLI and daemon socket unavailable. Image build, healthy status, UID 1000, edge-to-container health, host port isolation, internal network and egress, read-only root, tmpfs, dropped capabilities, no-new-privileges, 128 MiB and 64-PID limits still need a running Compose stack. |
+| T35, container runtime | Built commit `0113303` on WSL Ubuntu with Engine 29.1.3, Compose 2.40.3 and Buildx 0.30.1. App image `51c7a36e413a` and edge image `be13112b51c2` both healthy. App UID 1000. Edge GET to app:3080/api/health returned 200 and status ok. Port 3080/tcp had no host binding and loopback connections failed from Windows and WSL. App joined only app-net, inspected Internal=true. Outbound HTTPS to example.com timed out after 5 s and direct IPv4 HTTP to 1.1.1.1 failed with ENETUNREACH. Inspect confirmed read-only root, tmpfs /tmp, CapDrop ALL, no-new-privileges:true, Memory=134217728 and PidsLimit=64. Removed the isolated Compose project after verification. |
 | T30/T34 | First SIGINT drained a partial POST with 201 and exit 0 on Ubuntu. Removing only the app SIGINT handler in a temporary copy caused the test to fail at the shutdown-log stage. A fresh app process returned the original two seeded items after an item had been created and read in the previous process. |
 | T36, HTTPS | Pending integration of the P2 TLS edge and project CA on this branch. Repeat the documented authenticated and unauthenticated POSTs and request-ID check on 8443. |
 
