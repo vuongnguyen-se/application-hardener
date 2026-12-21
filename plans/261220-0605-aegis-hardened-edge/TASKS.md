@@ -63,7 +63,7 @@ P1 (A, everyone blocked)
 | [x] | P2-04 | Header snippet included in every location | 1h | P2-02 | All 9 header checks pass, no `add_header` outside snippet | `grep -n add_header edge/` |
 | [x] | P2-05 | Method allowlist, dotfile/scanner blocks, 1 MiB body cap | 1h | P2-02 | `/.env` 404, `TRACE` 405, 2 MiB body 413 | `curl.exe` matrix |
 | [x] | P2-06 | Proxy to `app:3080` with `X-Forwarded-*`, `X-Request-ID`, hide upstream headers | 0.5h | P2-02 | `/api/health` 200 through edge; `X-Powered-By` absent | `curl -sk -D - https://localhost:8443/api/health` |
-| [ ] | P2-07 | Container hardening: read-only, tmpfs, cap_drop, limits, healthcheck | 0.5h | P2-06 | Container healthy, non-root | `docker exec aegis-edge id -u` -> `101` |
+| [x] | P2-07 | Container hardening: read-only, tmpfs, cap_drop, limits, healthcheck | 0.5h | P2-06 | Container healthy, non-root | `docker exec aegis-edge id -u` -> `101` |
 | [ ] | P2-08 | `docs/tls.md` (trust CA, s_client, rotation) | 0.5h | P2-01 | Doc has real commands | review |
 | [ ] | P2-09 | Manual curl matrix in PR description | 0.25h | P2-03...07 | Table pasted with actual outputs | PR |
 

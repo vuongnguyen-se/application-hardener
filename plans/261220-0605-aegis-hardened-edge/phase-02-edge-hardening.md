@@ -89,7 +89,7 @@ This is the core of the video's "Hardened Web Server" project.
 - [x] P2-04 Header snippet included in every location (no `add_header` outside it)
 - [x] P2-05 Method allowlist + blocked paths + body size cap
 - [x] P2-06 App reverse proxy with X-Forwarded-* and X-Request-ID, upstream headers hidden
-- [ ] P2-07 Container hardening: non-root, read-only, cap_drop ALL, tmpfs, limits
+- [x] P2-07 Container hardening: non-root, read-only, cap_drop ALL, tmpfs, limits
 - [ ] P2-08 `docs/tls.md`: trust CA, openssl s_client check, rotation runbook entry
 - [ ] P2-09 Manual curl matrix recorded in PR description
 
