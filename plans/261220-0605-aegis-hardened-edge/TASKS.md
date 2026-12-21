@@ -74,11 +74,11 @@ P1 (A, everyone blocked)
 | [x] | P3-01 | `createServer` + routing + JSON helpers | 0.75h | P1-03 | 5 routes implemented, export + main split | `node app/server.js` starts |
 | [x] | P3-02 | Bearer auth, `timingSafeEqual`, token never logged | 0.75h | P3-01 | 401 without token, 201 with token | `node --test` auth cases |
 | [x] | P3-03 | 4 KiB body cap, validation, JSON-only errors | 0.75h | P3-01 | 400/413 correct, no stack traces | `node --test` validation cases |
-| [ ] | P3-04 | `X-Request-ID` / `X-Forwarded-For` behind `TRUST_PROXY` | 0.5h | P3-01 | `/api/whoami` shows both (unit-tested; edge curl pending Docker) | curl through edge |
-| [x] | P3-05 | `app/test/server.test.js` >= 10 cases | 0.75h | P3-02...04 | All green (12/12 pass) | `cd app; node --test` |
+| [x] | P3-04 | `X-Request-ID` / `X-Forwarded-For` behind `TRUST_PROXY` | 0.5h | P3-01 | `/api/whoami` IP and request IDs verified through Nginx (T8, loopback) | curl through edge |
+| [x] | P3-05 | `app/test/server.test.js` >= 10 cases | 0.75h | P3-02...04 | Ubuntu 48 passed; Windows 40 passed, 8 POSIX skips | `cd app; node --test` |
 | [ ] | P3-06 | Hardened Dockerfile (USER node, healthcheck) | 0.25h | P3-01 | Dockerfile updated; image build & `id -u` pending Docker | `docker exec aegis-app id -u` |
 | [ ] | P3-07 | Compose `app` block: `expose` only, `app-net` only, read-only | 0.25h | P3-06 | Compose updated; runtime checks pending Docker | `Test-NetConnection localhost -Port 3080` -> False |
-| [x] | P3-08 | `docs/api.md` | 0.25h | P3-05 | Table matches implementation | review |
+| [x] | P3-08 | `docs/api.md` | 0.25h | P3-05 | HTTP examples verified on PowerShell 5.1 (401/201 and GET); TLS rerun after P2 | T33/T36 |
 
 ### Phase 4 - Bastion & SSH (Dev A, 5h)
 

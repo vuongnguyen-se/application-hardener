@@ -13,11 +13,7 @@ const { createServer } = require('../server');
 
 const SERVER_PATH = path.resolve(__dirname, '../server.js');
 // Inline ESM --import hook avoids node --test treating a helper file under test/ as a test suite.
-const IPC_HOOK_SOURCE = `
-import http from 'node:http';
-const originalCreateServer = http.createServer;
-http.createServer = function patchedCreateServer(...args) {
-  const server = originalCreateServer.apply(this, args);
+const signalObserver = `
   server.once('listening', () => {
     for (const signal of ['SIGTERM', 'SIGINT']) {
       process.on(signal, () => process.send({ type: 'signal', signal }));
@@ -29,6 +25,14 @@ http.createServer = function patchedCreateServer(...args) {
     process.send({ type: 'server_close', count: ++closeCalls });
     return originalClose.apply(this, args);
   };
+`;
+function bodyHook(observeSignals) {
+  return `
+import http from 'node:http';
+const originalCreateServer = http.createServer;
+http.createServer = function patchedCreateServer(...args) {
+  const server = originalCreateServer.apply(this, args);
+${observeSignals ? signalObserver : ''}
   server.on('request', (req) => {
     if (req.method !== 'POST' || req.url !== '/api/items') return;
     const contentLength = Number(req.headers['content-length']);
@@ -49,6 +53,8 @@ http.createServer = function patchedCreateServer(...args) {
   return server;
 };
 `;
+}
+const IPC_HOOK_SOURCE = bodyHook(true);
 const IPC_HOOK_URL = `data:text/javascript;base64,${Buffer.from(IPC_HOOK_SOURCE, 'utf8').toString('base64')}`;
 
 const TEST_TOKEN = 'test-secret-token-0123456789abcdef';
@@ -1739,7 +1745,7 @@ function runTempFixture(t, filePath, { watchdogMs = 2500 } = {}) {
   });
 }
 
-test('T27: watchdog stops the process executing the fixture', { timeout: 10000 }, async (t) => {
+test('T27/T29: watchdog stops the process executing the fixture', { timeout: 10000 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-t27-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'watchdog.test.js');
@@ -1754,8 +1760,11 @@ test('T27: watchdog stops the process executing the fixture', { timeout: 10000 }
   const started = JSON.parse(fs.readFileSync(marker, 'utf8'));
   assert.equal(started.run, file);
   assert.equal(result.timedOut, true);
-  t.diagnostic(`runnerPid=${result.runnerPid} fixturePid=${started.pid} elapsed=${result.elapsedMs}ms`);
+  t.diagnostic(`runnerPid=${result.runnerPid} fixturePid=${started.pid} timedOut=${result.timedOut} code=${result.code} signal=${result.signal} elapsed=${result.elapsedMs}ms`);
   assert.equal(result.runnerPid, started.pid);
+  assert.equal(result.signal, 'SIGKILL');
+  assert.equal(result.code, null);
+  assert.ok(result.elapsedMs >= 2000 && result.elapsedMs < 4500);
   assert.throws(() => process.kill(started.pid, 0), { code: 'ESRCH' });
 });
 
@@ -2337,3 +2346,124 @@ for (const finishFirst of [true, false]) {
     assert.equal(tracker.size, 0);
   });
 }
+test('T31: unsupported expectations return JSON and 100-continue allows one create', { timeout: 5000 }, async () => {
+  await withServer({ token: TEST_TOKEN }, async ({ baseUrl }) => {
+    for (const id of ['p3-expect', null]) {
+      const res = await new Promise((resolve, reject) => {
+        const headers = { Expect: 'nonstandard', Authorization: `Bearer ${TEST_TOKEN}` };
+        if (id) headers['X-Request-ID'] = id;
+        http.get(baseUrl + '/api/health', { headers }, resolve).once('error', reject);
+      });
+      const chunks = [];
+      for await (const chunk of res) chunks.push(chunk);
+      const body = Buffer.concat(chunks).toString();
+      const headers = new Headers(res.headers);
+      assert.equal(res.statusCode, 417);
+      assertSecurityHeaders({ headers });
+      assertNoTokenLeak(body, { headers });
+      assert.deepEqual(JSON.parse(body), { error: 'expectation_failed' });
+      if (id) assert.equal(headers.get('x-request-id'), id);
+      else assert.match(headers.get('x-request-id'), UUID_RE);
+    }
+    const payload = JSON.stringify({ title: 'continued' });
+    let continued = false;
+    const res = await new Promise((resolve, reject) => {
+      const req = http.request(baseUrl + '/api/items', {
+        method: 'POST',
+        headers: {
+          Expect: '100-continue', Authorization: `Bearer ${TEST_TOKEN}`,
+          'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload),
+        },
+      }, resolve);
+      req.once('error', reject);
+      req.once('continue', () => { continued = true; req.end(payload); });
+      req.flushHeaders();
+    });
+    const chunks = [];
+    for await (const chunk of res) chunks.push(chunk);
+    assert.equal(continued, true);
+    assert.equal(res.statusCode, 201);
+    assert.equal(JSON.parse(Buffer.concat(chunks)).item.title, 'continued');
+    const { items } = await (await fetch(baseUrl + '/api/items')).json();
+    assert.equal(items.filter(item => item.title === 'continued').length, 1);
+    assert.equal((await fetch(baseUrl + '/api/health')).status, 200);
+  });
+});
+
+test('T32: unhandled rejection logs a fixed event and exits the app', { timeout: 5000 }, async (t) => {
+  const marker = 'private-rejection-detail';
+  const proc = createChildHarness({ hookSource: `
+    process.once('message', () => {
+      const err = new Error('${marker}');
+      err.name = 'custom-' + process.env.API_TOKEN;
+      Promise.reject(err);
+    });
+  ` });
+  t.after(() => proc.cleanup());
+  await proc.waitForListening();
+  proc.child.send('reject');
+  const result = await proc.exited;
+  assert.equal(result.code, 1);
+  assert.equal(result.signal, null);
+  assert.deepEqual(JSON.parse(result.stderr), { msg: 'unhandled_rejection' });
+  const output = result.stdout + result.stderr;
+  assert.ok(!output.includes(marker) && !output.includes(TEST_TOKEN));
+  assert.doesNotMatch(output, /\n\s*at\s/);
+});
+
+test('T30: first SIGINT drains a partial POST through the app handler', {
+  skip: process.platform === 'win32' && 'POSIX signals require Linux/Unix',
+  timeout: 6000,
+}, async (t) => {
+  const proc = createChildHarness({ hookSource: bodyHook(false) });
+  t.after(() => proc.cleanup());
+  const port = await proc.waitForListening();
+  const payload = JSON.stringify({ title: 'first-sigint' });
+  const req = proc.track(http.request({
+    hostname: '127.0.0.1', port, path: '/api/items', method: 'POST',
+    headers: { Authorization: `Bearer ${TEST_TOKEN}`, 'Content-Length': Buffer.byteLength(payload), 'Content-Type': 'application/json' },
+  }));
+  const response = new Promise((resolve, reject) => {
+    req.once('error', reject);
+    req.once('response', resolve);
+  });
+  response.catch(() => {});
+  req.write(payload.slice(0, 8));
+  await proc.waitForPartialBody();
+  proc.sendSignal('SIGINT');
+  await proc.waitForShutdown();
+  req.end(payload.slice(8));
+  const res = await response;
+  const chunks = [];
+  for await (const chunk of res) chunks.push(chunk);
+  assert.equal(res.statusCode, 201);
+  assert.equal(JSON.parse(Buffer.concat(chunks)).item.title, 'first-sigint');
+  const result = await proc.exited;
+  assert.deepEqual(result.shutdownSignals, ['SIGINT']);
+  assert.equal(result.code, 0);
+  assert.equal(result.signal, null);
+});
+
+test('T34: restarting the app restores only the seeded items', { timeout: 10000 }, async (t) => {
+  async function start() {
+    const proc = createChildHarness();
+    t.after(() => proc.cleanup());
+    const port = await proc.waitForListening();
+    return { proc, url: `http://127.0.0.1:${port}/api/items` };
+  }
+  const first = await start();
+  const seeds = await (await fetch(first.url)).json();
+  assert.deepEqual(seeds.items.map(item => item.id), [1, 2]);
+  const res = await fetch(first.url, {
+    method: 'POST', headers: { Authorization: `Bearer ${TEST_TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: 'temporary-restart-item' }),
+  });
+  assert.equal(res.status, 201);
+  const { item } = await res.json();
+  assert.equal(item.title, 'temporary-restart-item');
+  assert.deepEqual((await (await fetch(first.url)).json()).items, [...seeds.items, item]);
+  await first.proc.cleanup();
+  await first.proc.exited;
+  const second = await start();
+  assert.deepEqual(await (await fetch(second.url)).json(), seeds);
+});

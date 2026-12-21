@@ -17,7 +17,7 @@ Zero-dependency Node.js 22 HTTP API running behind the Nginx edge on the interna
 
 ## Error Codes
 
-All responses are JSON (`Content-Type: application/json; charset=utf-8`). No stack traces,
+Application response bodies are JSON (`Content-Type: application/json; charset=utf-8`). No stack traces,
 tokens, `X-Powered-By`, or `Server` headers are returned by the app.
 
 | Status | Body | When |
@@ -30,11 +30,12 @@ tokens, `X-Powered-By`, or `Server` headers are returned by the app.
 | `404` | `{ "error": "not_found" }` | Unknown path (including `/`) |
 | `405` | `{ "error": "method_not_allowed" }` | Unsupported HTTP method on a known path (includes `Allow` header) |
 | `413` | `{ "error": "payload_too_large" }` | Request body exceeds 4 KiB (4096 bytes) |
+| `417` | `{ "error": "expectation_failed" }` | Unsupported HTTP/1.1 expectation |
 | `500` | `{ "error": "internal_error" }` | Unexpected server error |
 
 ## Response Headers & Proxy Behavior
 
-- Every response sets:
+- Final application responses set:
   - `Content-Type: application/json; charset=utf-8`
   - `Cache-Control: no-store`
   - `X-Content-Type-Options: nosniff`
@@ -57,44 +58,26 @@ tokens, `X-Powered-By`, or `Server` headers are returned by the app.
 
 ## curl Examples Through the Edge
 
+Run these examples in Windows PowerShell 5.1 with the edge running. Set
+`$env:API_TOKEN` in this shell to the value configured for the app. Compose
+reads its own `.env` file. The examples send ASCII JSON through stdin.
+
 ### Current edge (Phase 1, HTTP `8080`)
 
 ```powershell
-# Health check with request ID
-curl.exe -s -i -H "X-Request-ID: smoke-1" http://localhost:8080/api/health
+curl.exe -sS -i -H "X-Request-ID: p3-health" http://localhost:8080/api/health
+curl.exe -sS http://localhost:8080/api/whoami
 
-# Whoami through edge
-curl.exe -s http://localhost:8080/api/whoami
-
-# List items
-curl.exe -s http://localhost:8080/api/items
-
-# Create item (401 without token)
-curl.exe -s -o NUL -w "%{http_code}\n" -X POST `
-  -H "Content-Type: application/json" `
-  -d '{"title":"hello"}' `
-  http://localhost:8080/api/items
-
-# Create item (201 with Bearer token)
-curl.exe -s -i -X POST `
-  -H "Content-Type: application/json" `
-  -H "Authorization: Bearer $env:API_TOKEN" `
-  -d '{"title":"from edge"}' `
-  http://localhost:8080/api/items
+# Expect 401, then 201. The final GET includes the new item.
+'{"title":"from edge"}' | curl.exe -sS -i -H "Content-Type: application/json" --data-binary '@-' http://localhost:8080/api/items
+'{"title":"from edge"}' | curl.exe -sS -i -H "Content-Type: application/json" -H "Authorization: Bearer $env:API_TOKEN" -H "X-Request-ID: p3-create-1" --data-binary '@-' http://localhost:8080/api/items
+curl.exe -sS http://localhost:8080/api/items
 ```
 
 ### After Phase 2 integrates (HTTPS `8443`)
 
 ```powershell
-curl.exe -s -o NUL -w "%{http_code}\n" -X POST --cacert pki/out/ca.crt `
-  -H "Content-Type: application/json" `
-  -d '{"title":"x"}' `
-  https://localhost:8443/api/items
-
-curl.exe -s -i -X POST --cacert pki/out/ca.crt `
-  -H "Content-Type: application/json" `
-  -H "Authorization: Bearer $env:API_TOKEN" `
-  -H "X-Request-ID: tls-smoke-1" `
-  -d '{"title":"x"}' `
-  https://localhost:8443/api/items
+'{"title":"from edge"}' | curl.exe -sS -i --cacert pki/out/ca.crt -H "Content-Type: application/json" --data-binary '@-' https://localhost:8443/api/items
+'{"title":"from edge"}' | curl.exe -sS -i --cacert pki/out/ca.crt -H "Content-Type: application/json" -H "Authorization: Bearer $env:API_TOKEN" -H "X-Request-ID: tls-smoke-1" --data-binary '@-' https://localhost:8443/api/items
+curl.exe -sS --cacert pki/out/ca.crt https://localhost:8443/api/items
 ```

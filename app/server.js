@@ -330,6 +330,10 @@ function createServer({ token = '', trustProxy = false, _inFlightBySocket = null
     }
   });
 
+  server.on('checkExpectation', (req, res) => {
+    sendJson(res, 417, { error: 'expectation_failed' }, resolveRequestId(req));
+  });
+
   server.on('connection', (socket) => {
     // Delete once per socket on close so abrupt disconnects never leak Map entries.
     socket.once('close', () => {
@@ -371,13 +375,8 @@ if (require.main === module) {
 
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
-  process.on('unhandledRejection', (err) => {
-    console.error(
-      JSON.stringify({
-        msg: 'unhandled_rejection',
-        error: err instanceof Error ? err.name : 'unknown_error',
-      })
-    );
+  process.on('unhandledRejection', () => {
+    console.error(JSON.stringify({ msg: 'unhandled_rejection' }));
     process.exit(1);
   });
 }
