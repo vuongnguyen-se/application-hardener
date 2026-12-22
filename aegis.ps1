@@ -14,7 +14,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'keys')]
+    [ValidateSet('help', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'keys', 'ssh', 'brute', 'unban')]
     [string]$Command = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -100,6 +100,56 @@ function Invoke-Keys {
     Write-Host ("authorized_keys : {0}" -f $authFile)
 }
 
+function Get-EnvValue {
+    param([string]$Name, [string]$Default)
+    if (Test-Path -LiteralPath $EnvFile) {
+        foreach ($line in Get-Content -LiteralPath $EnvFile) {
+            if ($line -match ('^\s*' + [regex]::Escape($Name) + '\s*=\s*(.+?)\s*$')) {
+                return $Matches[1]
+            }
+        }
+    }
+    return $Default
+}
+
+function Assert-Bastion {
+    $state = & docker inspect -f '{{.State.Running}}' aegis-bastion 2>$null
+    if ($LASTEXITCODE -ne 0 -or "$state" -ne 'true') {
+        Fail 'aegis-bastion is not running. Run: .\aegis.ps1 up'
+    }
+}
+
+function Invoke-Ssh {
+    param([string[]]$RemoteCommand)
+    $keyFile = Join-Path $Root 'pki/out/id_ed25519'
+    if (-not (Test-Path -LiteralPath $keyFile)) {
+        Fail 'Lab SSH key missing. Run: .\aegis.ps1 keys'
+    }
+    $port = Get-EnvValue 'BASTION_SSH_PORT' '2222'
+    # A lab-only known_hosts, so the user's ~/.ssh/known_hosts is never touched.
+    $knownHosts = Join-Path $Root 'pki/out/known_hosts'
+    $sshArgs = @('-i', $keyFile, '-p', $port,
+        '-o', 'IdentitiesOnly=yes',
+        '-o', 'StrictHostKeyChecking=accept-new',
+        '-o', "UserKnownHostsFile=$knownHosts",
+        'ops@127.0.0.1') + $RemoteCommand
+    & ssh @sshArgs
+    exit $LASTEXITCODE
+}
+
+function Show-BastionStatus {
+    $running = & docker inspect -f '{{.State.Running}}' aegis-bastion 2>$null
+    if ($LASTEXITCODE -ne 0 -or "$running" -ne 'true') {
+        return
+    }
+    $action = & docker exec aegis-bastion cat /var/lib/fail2ban/banaction 2>$null
+    $banned = & docker exec aegis-bastion fail2ban-client status sshd 2>$null |
+        Select-String 'Currently banned' | ForEach-Object { ($_ -split ':')[1].Trim() }
+    Write-Step 'Bastion'
+    Write-Host ("fail2ban banaction : {0}" -f $action)
+    Write-Host ("currently banned   : {0}" -f $banned)
+}
+
 function Show-Help {
     @'
 Aegis - hardened web server edge (Windows entrypoint)
@@ -115,6 +165,9 @@ Commands:
   status    One-screen health summary
   config    Print the resolved compose configuration
   keys      Generate the lab SSH keypair + authorized_keys in pki/out (kept if present)
+  ssh       Open a shell on the bastion as ops (or run: ssh <command>)
+  brute     Brute-force demo: 5 bad logins, then show the fail2ban ban
+  unban     Lift bans: unban <ip> | unban (all)
   reset     down -v: also remove named volumes (destructive)
   help      Show this help
 
@@ -129,6 +182,28 @@ switch ($Command) {
     }
     'keys' {
         Invoke-Keys
+    }
+    'ssh' {
+        Invoke-Ssh $Rest
+    }
+    'brute' {
+        Assert-Docker
+        Assert-Bastion
+        & (Join-Path $Root 'scripts/brute-demo.ps1') -Port (Get-EnvValue 'BASTION_SSH_PORT' '2222')
+    }
+    'unban' {
+        Assert-Docker
+        Assert-Bastion
+        if ($Rest.Count -gt 0) {
+            & docker exec aegis-bastion fail2ban-client set sshd unbanip $Rest[0]
+        }
+        else {
+            & docker exec aegis-bastion fail2ban-client unban --all
+        }
+        if ($LASTEXITCODE -ne 0) {
+            Fail 'unban failed.'
+        }
+        Show-BastionStatus
     }
     'config' {
         Assert-Docker
@@ -179,6 +254,7 @@ switch ($Command) {
         if ($LASTEXITCODE -ne 0) {
             Fail 'docker ps failed.'
         }
+        Show-BastionStatus
     }
     'reset' {
         Assert-Docker
