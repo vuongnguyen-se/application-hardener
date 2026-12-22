@@ -7,15 +7,16 @@ evidence, and an opt-in Loki/Promtail/Grafana observability profile.
 
 Repo: <https://github.com/vuongnguyen-se/application-hardener> - Compose project: `aegis`
 
-**Status: Phase 1 of 8 complete** - foundation skeleton is running (plain HTTP edge + app).
-Hardening lands in phases 2-7, CI/release in phase 8.
+**Status: Phase 2 of 8 in review** - hardened HTTPS edge (TLS 1.2/1.3, security headers,
+rate limits, read-only non-root container) in front of the app. Remaining hardening lands in
+phases 3-7, CI/release in phase 8.
 
 ## Quickstart (Windows)
 
 ```powershell
 Copy-Item .env.example .env    # then set API_TOKEN (see comment in .env.example)
 .\aegis.ps1 up
-curl.exe http://localhost:8080/api/health
+curl.exe --ssl-no-revoke --cacert pki\out\ca.crt https://localhost:8443/api/health
 .\aegis.ps1 status
 .\aegis.ps1 down
 ```
@@ -29,10 +30,13 @@ Linux/WSL: `make up`, `make ps`, `make logs SVC=edge`, `make down` (mirror of `a
 
 | Container | Published on host | Notes |
 |-----------|-------------------|-------|
-| `aegis-edge` | `127.0.0.1:8080` | `nginx-unprivileged`, reverse proxy to `app:3080` |
+| `aegis-edge` | `127.0.0.1:8080`, `127.0.0.1:8443` | `nginx-unprivileged`; 8080 only redirects (308) to HTTPS 8443, which proxies `/api/` to `app:3080` |
 | `aegis-app` | - (internal only) | `node:22-alpine`, non-root, `/api/health` |
 
 Host ports `3000` etc. belong to another local stack and are never used by Aegis.
+
+`up` generates a local lab CA and edge certificate in `pki/out/` on first run. How to trust,
+verify and rotate them: [`docs/tls.md`](./docs/tls.md).
 
 ## Plan
 

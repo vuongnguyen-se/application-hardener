@@ -51,9 +51,10 @@ check "authorized_keys directory: fails" test "$rc" -ne 0
 check "authorized_keys directory: says it is a directory" grep -q "is a directory" "$D/log"
 check "authorized_keys directory: not removed" test -d "$O/authorized_keys"
 
-# 7. `make up` prepares the file before Compose starts (stub docker records the state).
+# 7. `make up` prepares the file before Compose starts (stub docker records the
+#    state at each `docker compose` call; other docker calls, e.g. certs, are no-ops).
 fresh; cp "$REPO/Makefile" "$D/"; mkdir -p "$D/bin"
-printf '#!/bin/sh\n[ -f "%s/pki/out/authorized_keys" ] && echo FILE >> "%s/docker.calls" || echo NOFILE >> "%s/docker.calls"\n' "$D" "$D" "$D" > "$D/bin/docker"
+printf '#!/bin/sh\n[ "$1" = compose ] || exit 0\n[ -f "%s/pki/out/authorized_keys" ] && echo FILE >> "%s/docker.calls" || echo NOFILE >> "%s/docker.calls"\n' "$D" "$D" "$D" > "$D/bin/docker"
 chmod +x "$D/bin/docker"
 (cd "$D" && PATH="$D/bin:$PATH" make -s up >/dev/null 2>&1); rc=$?
 check "make up: succeeds on a fresh checkout" test "$rc" -eq 0

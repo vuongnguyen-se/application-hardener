@@ -14,7 +14,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'keys', 'ssh', 'brute', 'unban')]
+    [ValidateSet('help', 'certs', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'keys', 'ssh', 'brute', 'unban')]
     [string]$Command = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -55,8 +55,13 @@ function Assert-Env {
     }
 }
 
+# Native tools (docker, openssl) write progress to stderr. Under PS 5.1 with
+# 'Stop', a redirected run (CI, pipes) turns that into a fatal error, so these
+# helpers relax the preference locally and judge success by exit code only.
+
 function Invoke-Compose {
     param([string[]]$ComposeArgs)
+    $ErrorActionPreference = 'Continue'
     & docker compose -f $ComposeFile @ComposeArgs
     if ($LASTEXITCODE -ne 0) {
         Fail ("docker compose {0} failed (exit {1})" -f ($ComposeArgs -join ' '), $LASTEXITCODE)
@@ -177,6 +182,8 @@ function Invoke-Ssh {
         '-o', 'StrictHostKeyChecking=accept-new',
         '-o', "UserKnownHostsFile=$knownHosts",
         'ops@127.0.0.1') + $RemoteCommand
+    # ssh prints warnings on stderr; under 'Stop' PS 5.1 aborts on them when redirected.
+    $ErrorActionPreference = 'Continue'
     & ssh @sshArgs
     exit $LASTEXITCODE
 }
@@ -194,6 +201,39 @@ function Show-BastionStatus {
     Write-Host ("currently banned   : {0}" -f $banned)
 }
 
+# HTTPS is fixed at 8443 (port contract): the HTTP redirect targets 8443, so
+# publishing HTTPS anywhere else would send clients to a closed port.
+function Assert-HttpsPort {
+    $port = Get-EnvValue 'EDGE_HTTPS_PORT' '8443'
+    if ($port -ne '8443') {
+        Fail "EDGE_HTTPS_PORT=$port is not supported. HTTPS is fixed at 8443 because the HTTP redirect points there. Remove EDGE_HTTPS_PORT from your env file."
+    }
+}
+
+# The edge needs ca.crt, edge.crt and edge.key. If any is missing, gen-certs.sh
+# reissues the leaf from an intact CA, or stops with recovery steps when the CA
+# itself is incomplete (it never replaces a CA silently).
+function Assert-Pki {
+    $out = Join-Path $Root 'pki\out'
+    $missing = @('ca.crt', 'edge.crt', 'edge.key') | Where-Object { -not (Test-Path -LiteralPath (Join-Path $out $_)) }
+    if ($missing) {
+        Write-Step ("PKI incomplete (missing: {0})" -f ($missing -join ', '))
+        Invoke-Certs @()
+    }
+}
+
+function Invoke-Certs {
+    param([string[]]$CertArgs)
+    $pkiDir = Join-Path $Root 'pki'
+    $flags = ($CertArgs | Where-Object { $_ -eq '--force' }) -join ' '
+    Write-Step 'Generating lab PKI in pki/out (alpine:3.20 + openssl)'
+    $ErrorActionPreference = 'Continue'
+    & docker run --rm -v "${pkiDir}:/pki" alpine:3.20 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh $flags"
+    if ($LASTEXITCODE -ne 0) {
+        Fail "certificate generation failed (exit $LASTEXITCODE)."
+    }
+}
+
 function Show-Help {
     @'
 Aegis - hardened web server edge (Windows entrypoint)
@@ -201,14 +241,15 @@ Aegis - hardened web server edge (Windows entrypoint)
 Usage: .\aegis.ps1 <command> [args]
 
 Commands:
+  certs     Generate the lab CA + edge TLS certificate in pki/out (add --force to rotate the leaf)
   up        Build and start the stack in the background
   down      Stop and remove containers and networks (volumes kept)
   ps        Show container status
-  logs      Follow logs (optional service: edge | app)
+  logs      Follow logs (optional service: edge | app | bastion)
   restart   Start/recreate containers without rebuilding images
   status    One-screen health summary
   config    Print the resolved compose configuration
-  keys      Generate the lab SSH keypair + authorized_keys in pki/out (kept if present)
+  keys      Generate or check the lab SSH keypair + authorized_keys in pki/out (kept if valid)
   ssh       Open a shell on the bastion as ops (or run: ssh <command>)
   brute     Brute-force demo: 5 bad logins, then show the fail2ban ban
   unban     Lift bans: unban <ip> | unban (all)
@@ -254,9 +295,15 @@ switch ($Command) {
         Assert-Env
         Invoke-Compose @('config')
     }
+    'certs' {
+        Assert-Docker
+        Invoke-Certs $Rest
+    }
     'up' {
         Assert-Docker
         Assert-Env
+        Assert-HttpsPort
+        Assert-Pki
         # Always prepare the SSH key files (a no-op when valid). Without
         # authorized_keys, Docker would bind-mount a directory in its place.
         Invoke-Keys
