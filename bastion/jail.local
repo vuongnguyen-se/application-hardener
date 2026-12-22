@@ -1,0 +1,21 @@
+# Aegis bastion - fail2ban jail (P4-04).
+# 3 failures within 5 minutes -> banned for 5 minutes.
+# banaction is chosen at start by entrypoint.sh (jail.d/zz-aegis-banaction.local):
+# iptables-multiport when the kernel allows it, else the aegis-log fallback.
+
+[DEFAULT]
+# Never ban the container itself (healthcheck probes come from loopback).
+ignoreip = 127.0.0.1/8
+bantime  = 300
+findtime = 300
+maxretry = 3
+backend  = polling
+
+[sshd]
+enabled  = true
+# Container-side port: the host's 2222 is NATed to 22 before it reaches here.
+port     = 22
+logpath  = /var/log/auth.log
+# normal mode already matches "Invalid user ..." and
+# "User ... not allowed because not listed in AllowUsers".
+mode     = normal
