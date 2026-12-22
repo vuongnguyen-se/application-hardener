@@ -273,8 +273,10 @@ test('server configures required HTTP timeouts', async () => {
   });
 });
 
-test('startup rejects missing, short and placeholder tokens before listening', { timeout: 6000 }, async (t) => {
-  for (const token of ['', 'x'.repeat(31), 'change-me-to-a-32-char-hex-token']) {
+test('startup rejects invalid tokens before listening', { timeout: 6000 }, async (t) => {
+  const validToken = 'a'.repeat(32);
+  for (const token of ['', 'x'.repeat(31), 'change-me-to-a-32-char-hex-token',
+    ' ' + validToken, validToken + ' ', validToken + ' b', validToken + '\t']) {
     const proc = createChildHarness({ token });
     t.after(() => proc.cleanup());
     const result = await proc.exited;
@@ -283,7 +285,7 @@ test('startup rejects missing, short and placeholder tokens before listening', {
     assert.equal(result.stdout, '');
     assert.deepEqual(JSON.parse(result.stderr), { msg: 'invalid_api_token' });
   }
-  const valid = createChildHarness({ token: 'a'.repeat(32) });
+  const valid = createChildHarness({ token: validToken });
   t.after(() => valid.cleanup());
   await valid.waitForListening();
 });

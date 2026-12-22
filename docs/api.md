@@ -26,7 +26,7 @@ tokens, `X-Powered-By`, or `Server` headers are returned by the app.
 | `400` | `{ "error": "invalid_title" }` | Missing `title`, non-string, blank after trim, or length > 120 Unicode code points (checked before trim) |
 | `400` | `{ "error": "unknown_field" }` | Any JSON key other than `title` |
 | `400` | `{ "error": "bad_request" }` | Malformed request URL or request stream error |
-| `401` | `{ "error": "unauthorized" }` | Missing, malformed, or wrong Bearer token (also returned when `API_TOKEN` is empty) |
+| `401` | `{ "error": "unauthorized" }` | The request has a missing, malformed, or incorrect Bearer token |
 | `404` | `{ "error": "not_found" }` | Unknown path (including `/`) |
 | `405` | `{ "error": "method_not_allowed" }` | Unsupported HTTP method on a known path (includes `Allow` header) |
 | `409` | `{ "error": "items_full" }` | The process already holds 500 items, including the two seeds |
@@ -48,11 +48,12 @@ tokens, `X-Powered-By`, or `Server` headers are returned by the app.
   UTF-8 byte sequences are rejected with `400 invalid_json`.
 - `title` length is counted in **Unicode code points** (`Array.from(title).length`) before
   trimming (e.g., 120 single emoji accepted, 121 rejected); whitespace-only titles are rejected.
-- Because `TRUST_PROXY=1` trusts the first IP in `X-Forwarded-For`, the single reverse proxy
-  (`edge`) sets `proxy_set_header X-Forwarded-For $remote_addr;` to overwrite client-supplied
-  values.
+- The Phase 1 edge appends to the forwarding header. The Phase 2 edge overwrites it with
+  `$remote_addr`. The app trusts every direct peer on `app-net` when `TRUST_PROXY=1`,
+  including the Phase 4 bastion. Treat `clientIp` as diagnostic data only.
 - HTTP timeouts: `headersTimeout = 10s`, `requestTimeout = 15s`, `keepAliveTimeout = 5s`.
-- Startup requires an API token of at least 32 characters. Replace the example placeholder.
+- Startup requires an API token of at least 32 characters with no whitespace.
+  A missing token, the example placeholder, or an invalid value causes exit code 1 before listening.
   The Bearer scheme is case-insensitive. Token values are case-sensitive.
 - Auth comparison hashes both tokens with SHA-256 and compares fixed 32-byte buffers using
   `crypto.timingSafeEqual`. `API_TOKEN` is never logged or echoed.

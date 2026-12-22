@@ -371,7 +371,7 @@ if (require.main === module) {
   const port = Number(process.env.PORT || 3080);
   const host = process.env.HOST || '0.0.0.0';
   const token = process.env.API_TOKEN || '';
-  if (token.trim().length < 32 || token.trim() === 'change-me-to-a-32-char-hex-token') {
+  if (token.length < 32 || /\s/.test(token) || token === 'change-me-to-a-32-char-hex-token') {
     console.error(JSON.stringify({ msg: 'invalid_api_token' }));
     process.exit(1);
   }
