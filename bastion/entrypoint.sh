@@ -23,8 +23,12 @@ log "host key: $(ssh-keygen -lf "$HOSTKEY.pub")"
 
 # 2. authorized_keys: the bind mount from Windows is world-writable, which
 #    StrictModes rejects. Copy it to a root-owned 0644 file and strip any CR.
-if [ ! -s "$KEYS_SRC" ]; then
-    log "ERROR: $KEYS_SRC missing or empty. Run: .\\aegis.ps1 keys"
+if [ -d "$KEYS_SRC" ]; then
+    log "ERROR: pki/out/authorized_keys is a directory on the host (Docker created it because the file was missing). Remove it, then run: .\\aegis.ps1 keys (or make keys)"
+    exit 1
+fi
+if [ ! -s "$KEYS_SRC" ] || ! grep -q '^ssh-ed25519 ' "$KEYS_SRC"; then
+    log "ERROR: $KEYS_SRC missing, empty or without an ssh-ed25519 key. Run: .\\aegis.ps1 keys (or make keys)"
     exit 1
 fi
 tr -d '\r' < "$KEYS_SRC" > "$KEYS_DST"

@@ -132,7 +132,22 @@ docker exec aegis-bastion tail -n 20 /var/log/auth.log
 | `Connection closed by 127.0.0.1 port 2222` | your IP is banned | `.\aegis.ps1 unban` |
 | `Permission denied (publickey)` as `ops` | key missing or changed | `.\aegis.ps1 keys`, then `docker compose restart bastion` (keys are copied at start) |
 | `REMOTE HOST IDENTIFICATION HAS CHANGED` | volumes were reset | delete `pki\out\known_hosts` |
-| bastion exits: `authorized_keys missing` | `pki\out` was deleted | `.\aegis.ps1 keys` |
+| bastion exits: `authorized_keys missing, empty or without an ssh-ed25519 key` | `pki\out` was deleted | `.\aegis.ps1 keys` |
+| `keys`/`up` stop: `authorized_keys is a directory` | Docker created a directory because the file was missing when the stack started | `Remove-Item -Recurse pki\out\authorized_keys` (Linux: `sudo rm -r pki/out/authorized_keys`), then `.\aegis.ps1 keys` |
+| `keys`/`up` stop: `private key is missing` | `id_ed25519.pub` exists without `id_ed25519` | restore `id_ed25519` from backup, or delete `id_ed25519.pub` to create a new lab key |
+| `keys`/`up` stop: `does not match` or `not a single ssh-ed25519 public key` | `id_ed25519.pub` was edited or replaced | delete `id_ed25519.pub`; the next `keys` recovers it from the private key |
+| bastion `unhealthy` while SSH still answers | fail2ban's `sshd` jail is not running, so brute force is no longer banned | `docker compose logs bastion`, then `docker compose restart bastion` |
+
+## Key files
+
+`.\aegis.ps1 keys` and `make keys` (both run by `up`) never delete or replace the private key.
+A missing `id_ed25519.pub` is recovered from it. `authorized_keys` is written only after the
+public key is checked against the private key, and only when its content changes. Regression
+test (runs on scratch copies; the real `pki\out` is not touched):
+
+```powershell
+docker run --rm -v "${PWD}:/src:ro" alpine:3.20 sh -c "apk add -q openssh-keygen make >/dev/null && sh /src/pki/test-ensure-keys.sh"
+```
 
 ## Lab only
 

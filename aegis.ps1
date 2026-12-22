@@ -75,25 +75,69 @@ function Invoke-Keys {
     if (-not (Test-Path -LiteralPath $pkiDir)) {
         New-Item -ItemType Directory -Path $pkiDir | Out-Null
     }
-
-    if ((Test-Path -LiteralPath $keyFile) -and (Test-Path -LiteralPath $pubFile)) {
-        Write-Step 'Lab SSH key already exists (kept, not regenerated)'
+    # Docker creates a directory at a missing bind-mount source; never write into it.
+    if (Test-Path -LiteralPath $authFile -PathType Container) {
+        Fail "pki/out/authorized_keys is a directory (Docker creates one when the file is missing at start). Remove it, then rerun: Remove-Item -Recurse pki\out\authorized_keys"
     }
-    else {
+
+    # The private key is the lab identity: it is never deleted or replaced here.
+    $hasKey = Test-Path -LiteralPath $keyFile -PathType Leaf
+    $hasPub = Test-Path -LiteralPath $pubFile -PathType Leaf
+    $ErrorActionPreference = 'Continue'
+    if (-not $hasKey -and -not $hasPub) {
         Write-Step 'Generating lab SSH key (ed25519, no passphrase) in pki/out'
-        Remove-Item -LiteralPath $keyFile, $pubFile -Force -ErrorAction SilentlyContinue
         # PS 5.1 drops an empty native argument; '""' passes an empty passphrase.
         & ssh-keygen -q -t ed25519 -N '""' -C 'aegis-lab' -f $keyFile
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $pubFile)) {
             Fail 'ssh-keygen failed.'
         }
     }
+    elseif ($hasKey -and -not $hasPub) {
+        Write-Step 'Public key missing: recovering it from the existing private key'
+        $derived = @(& ssh-keygen -y -f $keyFile)
+        if ($LASTEXITCODE -ne 0 -or $derived.Count -eq 0) {
+            Fail 'Could not derive the public key from pki/out/id_ed25519 (unreadable or not an SSH key). Nothing was changed.'
+        }
+        # Recent OpenSSH prints the key's own comment; add one only if it is absent.
+        $line = "$($derived[0])".Trim()
+        if (($line -split ' ').Count -lt 3) { $line += ' aegis-lab' }
+        [System.IO.File]::WriteAllText($pubFile, $line + "`n", (New-Object System.Text.UTF8Encoding($false)))
+    }
+    elseif (-not $hasKey -and $hasPub) {
+        Fail 'pki/out/id_ed25519.pub exists but the private key is missing, so nobody can log in with it. Restore id_ed25519 from backup, or delete id_ed25519.pub to create a new lab key.'
+    }
 
-    # authorized_keys is rewritten from the .pub every run. LF endings, no BOM:
-    # sshd inside the Linux container rejects CRLF-terminated key lines.
+    # Validate before touching authorized_keys: one ed25519 key that belongs to the private key.
     $pub = (Get-Content -LiteralPath $pubFile -Raw).Trim()
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText($authFile, $pub + "`n", $utf8NoBom)
+    if ($pub -notmatch '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( \S.*)?$') {
+        Fail 'pki/out/id_ed25519.pub is not a single ssh-ed25519 public key. Nothing was changed.'
+    }
+    # Capture all output first: Select-Object -First in the pipeline would stop
+    # ssh-keygen early and leave a non-zero exit code under PS 5.1.
+    $derivedOut = @(& ssh-keygen -y -f $keyFile)
+    $derivedExit = $LASTEXITCODE
+    $derivedKey = $null
+    if ($derivedOut.Count -gt 0) { $derivedKey = ("$($derivedOut[0])".Trim() -split ' ')[1] }
+    if ($derivedExit -ne 0 -or $derivedKey -ne ($pub -split ' ')[1]) {
+        Fail 'pki/out/id_ed25519.pub does not match pki/out/id_ed25519. Nothing was changed.'
+    }
+
+    # LF endings, no BOM: sshd inside the Linux container rejects CRLF key lines.
+    # Written via a temp file, and only when the content changes.
+    $content = $pub + "`n"
+    $current = $null
+    if (Test-Path -LiteralPath $authFile -PathType Leaf) {
+        $current = [System.IO.File]::ReadAllText($authFile)
+    }
+    if ($current -ne $content) {
+        $tmp = $authFile + '.tmp'
+        [System.IO.File]::WriteAllText($tmp, $content, (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $tmp -Destination $authFile -Force
+        Write-Step 'authorized_keys written from id_ed25519.pub'
+    }
+    else {
+        Write-Step 'Lab SSH key and authorized_keys already valid (kept)'
+    }
 
     Write-Host 'Lab key only: never reuse it outside this lab or copy it to a server.' -ForegroundColor Yellow
     Write-Host ("private key     : {0}" -f $keyFile)
@@ -213,11 +257,9 @@ switch ($Command) {
     'up' {
         Assert-Docker
         Assert-Env
-        # Without authorized_keys, Docker would bind-mount an empty directory
-        # in its place and the bastion would refuse to start.
-        if (-not (Test-Path -LiteralPath (Join-Path $Root 'pki/out/authorized_keys'))) {
-            Invoke-Keys
-        }
+        # Always prepare the SSH key files (a no-op when valid). Without
+        # authorized_keys, Docker would bind-mount a directory in its place.
+        Invoke-Keys
         Write-Step 'Starting Aegis (build + detach)'
         Invoke-Compose @('up', '-d', '--build')
         Invoke-Compose @('ps')

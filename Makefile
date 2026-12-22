@@ -9,8 +9,8 @@ DC := docker compose -f $(COMPOSE_FILE)
 help:
 	@sed -n 's/^## //p' $(MAKEFILE_LIST)
 
-## up: build and start the stack
-up:
+## up: build and start the stack (prepares the SSH key files first)
+up: keys
 	$(DC) up -d --build
 	$(DC) ps
 
@@ -39,13 +39,9 @@ status:
 config:
 	$(DC) config
 
-## keys: generate lab SSH keypair + authorized_keys in pki/out (kept if present)
+## keys: generate or validate the lab SSH keypair + authorized_keys in pki/out (kept if valid)
 keys:
-	@mkdir -p pki/out
-	@[ -f pki/out/id_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C aegis-lab -f pki/out/id_ed25519
-	@printf '%s\n' "$$(cat pki/out/id_ed25519.pub)" > pki/out/authorized_keys
-	@echo "private key     : pki/out/id_ed25519"
-	@echo "authorized_keys : pki/out/authorized_keys"
+	@sh pki/ensure-keys.sh
 
 ## reset: also remove named volumes (destructive)
 reset:
