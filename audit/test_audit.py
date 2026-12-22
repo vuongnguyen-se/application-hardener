@@ -447,6 +447,81 @@ class HeaderChecksTests(unittest.TestCase):
 
 
 class NetTlsHttpIsoLogTests(unittest.TestCase):
+    def test_r3_required_bindings_and_partial_inspect(self):
+        def result(runner, http=8080):
+            ctx = aegis_audit.AuditContext(
+                config=aegis_audit.AuditConfig(http_port=http),
+                docker_runner=runner,
+                tcp_probe=lambda h, p, t: (p in (http, 8443, 2222), "connected" if p in (http, 8443, 2222) else "refused"),
+            )
+            return checks_net.check_net_01(ctx)[0]
+
+        ports = _default_published_ports()
+        ports["aegis-edge"]["8080/tcp"][0]["HostPort"] = "9080"
+        runner = _make_docker_stub(published_ports=ports)
+        self.assertEqual(result(runner, 9080), "pass")
+        del ports["aegis-edge"]["8080/tcp"]
+        self.assertEqual(result(runner), "fail")
+        del ports["aegis-edge"]
+        self.assertEqual(result(runner), "fail")
+        self.assertEqual(result(_make_docker_stub(published_ports={})), "fail")
+        self.assertEqual(result(_make_docker_stub(missing_docker=True)), "skip")
+        self.assertEqual(result(_make_docker_stub(ports_present=False)), "skip")
+
+        ports.update(_default_published_ports())
+
+        def partial(args, timeout):
+            if args == ["inspect", "aegis-app"]:
+                return aegis_audit.ExecResult(1, "", "", error="timeout")
+            return runner(args, timeout)
+
+        self.assertEqual(result(partial), "skip")
+        del ports["aegis-edge"]
+        self.assertEqual(result(partial), "fail")
+
+    def test_r4_legacy_alert_requires_successful_modern_control(self):
+        for reason, modern, expected in (
+            ("VERSION_TOO_LOW", "ok", "skip"),
+            ("UNSUPPORTED_PROTOCOL", "ok", "skip"),
+            ("TLSV1_ALERT_PROTOCOL_VERSION", "ok", "pass"),
+            ("TLSV1_ALERT_PROTOCOL_VERSION", "cert_error", "fail"),
+            ("TLSV1_ALERT_PROTOCOL_VERSION", "context_error", "skip"),
+        ):
+            def probe(host, port, timeout, version_name, server_hostname, **kwargs):
+                if version_name in ("TLSv1.0", "TLSv1.1"):
+                    return checks_tls.TlsProbeOutcome(*checks_tls._classify_ssl_error(ssl.SSLError(reason), True))
+                return checks_tls.TlsProbeOutcome(modern, modern)
+
+            with self.subTest(reason=reason, modern=modern):
+                ctx = aegis_audit.AuditContext(config=aegis_audit.AuditConfig(), tls_probe=probe)
+                self.assertEqual(checks_tls.check_tls_01(ctx)[0], expected)
+                self.assertEqual(checks_tls.check_tls_02(ctx)[0], expected)
+
+    def test_r6_upstream_field_evidence(self):
+        for fields, expected in [({}, "skip"), ({"upstream_time": None}, "skip"),
+                                 ({"upstream_time": 0}, "skip"), ({"upstream_time": "-"}, "pass"),
+                                 ({"upstream_time": "0.001"}, "fail")]:
+            with self.subTest(fields=fields):
+                row = {"request_id": "req-413-001", "status": 413, **fields}
+                ctx = aegis_audit.AuditContext(
+                    config=aegis_audit.AuditConfig(),
+                    docker_runner=_make_docker_stub(log_text=json.dumps(row)),
+                    http_requester=_make_good_http_requester(),
+                )
+                self.assertEqual(checks_http.check_http_07(ctx)[0], expected)
+
+    def test_r9_network_violation_precedes_probe_errors(self):
+        for internal, rc, detail, expected in (
+            (False, 6, "TimeoutError", "fail"), (False, 127, "not found", "fail"),
+            (False, 3, "health failed", "fail"), (True, 6, "TimeoutError", "skip"),
+        ):
+            with self.subTest(internal=internal, rc=rc):
+                ctx = aegis_audit.AuditContext(
+                    config=aegis_audit.AuditConfig(),
+                    docker_runner=_make_docker_stub(app_internal=internal, egress_rc=rc, egress_stderr=detail),
+                )
+                self.assertEqual(checks_isolation.check_iso_02(ctx)[0], expected)
+
     def test_r2_timeout_and_unknown_state_never_pass_net_02_03(self) -> None:
         cfg = aegis_audit.AuditConfig(mode="hardened")
         timeout_ctx = aegis_audit.AuditContext(
@@ -853,6 +928,33 @@ class EndToEndAndCliTests(unittest.TestCase):
             self.assertEqual(hdr01["status"], "fail")
             self.assertEqual(bad_report["summary"]["score"], 97)
             self.assertEqual(bad_report["summary"]["verdict"], "FAIL")
+
+    def test_n1_path_errors_preserve_other_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            other = Path(tmp) / "existing"
+            other.write_text("keep")
+            loop = Path(tmp) / "loop"
+            try:
+                loop.symlink_to(loop)
+            except OSError:
+                pass  # Windows may require symlink privileges.
+            for out, md in ((loop, other), (other, loop)):
+                for error in (RuntimeError, OSError, None):
+                    if error is None and not loop.is_symlink():
+                        continue
+                    resolve = Path.resolve
+
+                    def resolve_path(path, **kwargs):
+                        if path == loop and error:
+                            raise error("private marker")
+                        return resolve(path, **kwargs)
+
+                    with patch.object(Path, "resolve", resolve_path), redirect_stderr(io.StringIO()) as err:
+                        rc = aegis_audit.main(["--out", str(out), "--md", str(md), "--no-fail"])
+                    self.assertEqual(rc, 2)
+                    self.assertNotIn("Traceback", err.getvalue())
+                    self.assertNotIn("private marker", err.getvalue())
+                    self.assertEqual(other.read_text(), "keep")
 
     def test_r1_and_r10_cli_same_path_and_secret_non_echo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

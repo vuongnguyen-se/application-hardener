@@ -264,10 +264,12 @@ class AuditContext:
             return status
         return "unknown"
 
-    def aegis_port_bindings(self) -> list[PortBinding] | None:
+    def aegis_port_bindings(self, incomplete: set[str] | None = None) -> list[PortBinding] | None:
         """Collect all published (container, container_port, host_ip, host_port) bindings, or None."""
         bindings_out: list[PortBinding] = []
         saw_any = False
+        if incomplete is None:
+            incomplete = set()
         for name in (
             self.config.edge_container,
             self.config.app_container,
@@ -275,6 +277,7 @@ class AuditContext:
         ):
             state, info = self.inspect_container(name)
             if state in ("unavailable", "timeout"):
+                incomplete.add(name)
                 continue
             saw_any = True
             if info is None or state != "running":
@@ -282,17 +285,23 @@ class AuditContext:
             net_settings = info.get("NetworkSettings")
             ports = net_settings.get("Ports") if isinstance(net_settings, dict) else None
             if not isinstance(ports, dict):
+                incomplete.add(name)
                 continue
             for container_port, bindings in ports.items():
+                if bindings is None:
+                    continue
                 if not isinstance(bindings, list):
+                    incomplete.add(name)
                     continue
                 for binding in bindings:
                     if not isinstance(binding, dict):
+                        incomplete.add(name)
                         continue
                     host_port_raw = binding.get("HostPort")
                     try:
                         host_port = int(str(host_port_raw))
                     except (TypeError, ValueError):
+                        incomplete.add(name)
                         continue
                     host_ip = str(binding.get("HostIp", "")).strip()
                     bindings_out.append(
@@ -658,9 +667,18 @@ def _sanitize_argparse_error(message: str) -> str:
 
 
 def _paths_equal(path_a: Path, path_b: Path) -> bool:
-    norm_a = os.path.normcase(str(path_a.resolve(strict=False)))
-    norm_b = os.path.normcase(str(path_b.resolve(strict=False)))
-    return norm_a == norm_b
+    def normalized(path: Path) -> str:
+        try:
+            # Non-strict resolution silently tolerates symlink loops on Python 3.13+.
+            resolved = path.resolve(strict=True)
+        except FileNotFoundError:
+            resolved = path.resolve(strict=False)
+        return os.path.normcase(str(resolved))
+
+    try:
+        return normalized(path_a) == normalized(path_b)
+    except (RuntimeError, OSError) as exc:
+        raise ConfigError("cannot resolve report paths") from exc
 
 
 class _SafeArgumentParser(argparse.ArgumentParser):

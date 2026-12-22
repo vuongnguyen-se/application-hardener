@@ -76,7 +76,8 @@ def check_net_01(ctx: AuditContext) -> tuple[str, str]:
         elif detail != "refused":
             inconclusive.append(f"{port}:{detail}")
 
-    bindings = ctx.aegis_port_bindings()
+    incomplete: set[str] = set()
+    bindings = ctx.aegis_port_bindings(incomplete)
     docker_ports: dict[int, list[str]] | None = None
     binding_issues: list[str] = []
     if bindings is not None:
@@ -90,6 +91,11 @@ def check_net_01(ctx: AuditContext) -> tuple[str, str]:
             exp_port = expected_map.get((b.container, b.container_port))
             if exp_port is None or b.host_port != exp_port:
                 binding_issues.append(f"unexpected binding {b.container} {b.host_ip}:{b.host_port}->{b.container_port}")
+
+        observed = {(b.container, b.container_port, b.host_port) for b in bindings}
+        for (name, port), host in expected_map.items():
+            if name not in incomplete and (name, port, host) not in observed:
+                binding_issues.append(f"missing binding {name} {host}->{port}")
 
     unexpected_open = [p for p in open_ports if p not in expected_open]
     missing_core = [p for p in (cfg.http_port, cfg.https_port) if p not in open_ports]
@@ -113,8 +119,8 @@ def check_net_01(ctx: AuditContext) -> tuple[str, str]:
         )
     if inconclusive:
         return "skip", f"inconclusive port probe(s) in {probe_ports}: {', '.join(inconclusive)}"
-    if bindings is None:
-        return "pass", f"fixed-list probe {probe_ports}: open={open_ports} (Docker bindings unavailable)"
+    if bindings is None or incomplete:
+        return "skip", f"Docker bindings unavailable for {sorted(incomplete)}"
     return "pass", f"fixed-list probe {probe_ports}: open={open_ports}; {len(bindings)} loopback binding(s) matched"
 
 

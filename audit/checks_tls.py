@@ -35,7 +35,7 @@ EC_CURVES: dict[str, tuple[str, int, bool]] = {
 class TlsProbeOutcome:
     """Normalized outcome of a single TLS handshake attempt."""
 
-    outcome: str  # "ok", "refused", "cert_error", "unreachable", "client_unsupported", "inconclusive"
+    outcome: str  # "ok", "context_error", "refused", "cert_error", "unreachable", "client_unsupported", "inconclusive"
     detail: str
     protocol: str = ""
     cipher: str = ""
@@ -234,10 +234,6 @@ def _classify_ssl_error(exc: ssl.SSLError, legacy_probe: bool) -> tuple[str, str
         for marker in (
             "tlsv1_alert_protocol_version",
             "tlsv1 alert protocol version",
-            "protocol_version",
-            "unsupported_protocol",
-            "version_too_low",
-            "version too low",
         )
     ):
         return "refused", reason or "protocol version alert"
@@ -282,7 +278,7 @@ def default_tls_probe(
     except (ssl.SSLError, ValueError, OSError, NotImplementedError) as exc:
         if legacy_ciphers:
             return TlsProbeOutcome("client_unsupported", f"client cannot configure {version_name}: {type(exc).__name__}")
-        return TlsProbeOutcome("cert_error", f"invalid CA or TLS context: {type(exc).__name__}")
+        return TlsProbeOutcome("context_error", f"invalid CA or TLS context: {type(exc).__name__}")
 
     try:
         with socket.create_connection((host, port), timeout=timeout) as raw_sock:
@@ -344,7 +340,7 @@ def _ensure_modern_controls(ctx: AuditContext) -> None:
     ctx.tls_state["TLSv1.2"] = res12
     ctx.tls_state["TLSv1.3"] = res13
     ctx.tls_state["modern_reachable"] = any(
-        r.outcome in ("ok", "cert_error") for r in (res12, res13)
+        r.outcome == "ok" for r in (res12, res13)
     )
     for r in (res13, res12):
         if r.cert_der:
@@ -357,7 +353,9 @@ def _ensure_modern_controls(ctx: AuditContext) -> None:
 def _check_legacy(ctx: AuditContext, version_name: str) -> tuple[str, str]:
     _ensure_modern_controls(ctx)
     if not ctx.tls_state.get("modern_reachable"):
-        return "fail", f"cannot confirm: TLS 1.2/1.3 endpoint unreachable"
+        if all(ctx.tls_state[v].outcome in ("client_unsupported", "context_error") for v in ("TLSv1.2", "TLSv1.3")):
+            return "skip", "client cannot configure modern TLS controls"
+        return "fail", "cannot confirm: TLS 1.2/1.3 endpoint unreachable or handshake failed"
 
     res = _call_probe(ctx, version_name, server_hostname="localhost", verify=False, legacy_ciphers=True)
     if res.outcome == "client_unsupported":

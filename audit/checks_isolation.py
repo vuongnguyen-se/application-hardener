@@ -132,6 +132,8 @@ def check_iso_02(ctx: AuditContext) -> tuple[str, str]:
         return "skip", f"container {container} {state}"
 
     net_status, net_detail = _app_networks_internal(ctx, info)
+    if net_status == "no":
+        return "fail", net_detail
     res = ctx.run_docker(["exec", container, "node", "--input-type=module", "-e", EGRESS_PROBE_JS])
     if res.error == "docker_missing":
         return "skip", "docker CLI unavailable"
@@ -152,8 +154,6 @@ def check_iso_02(ctx: AuditContext) -> tuple[str, str]:
     if res.returncode != 2 or detail not in BLOCKED_EGRESS_CODES:
         return "skip", f"inconclusive egress probe exit {res.returncode} ({detail or 'no output'})"
 
-    if net_status == "no":
-        return "fail", f"egress blocked at runtime ({detail}) but {net_detail}"
     if net_status == "unknown":
         return "skip", f"egress failed ({detail}) with local control ok, but {net_detail}"
 

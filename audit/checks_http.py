@@ -383,7 +383,9 @@ def check_http_07(ctx: AuditContext) -> tuple[str, str]:
     if matched_row.get("status") != 413:
         return "fail", f"edge log status mismatch for 413 request_id: got {matched_row.get('status')}"
     upstream_time = matched_row.get("upstream_time")
-    if upstream_time not in (None, "", "-"):
+    if not isinstance(upstream_time, str):
+        return "skip", "edge log lacks a string upstream_time for the 413 request"
+    if upstream_time not in ("", "-"):
         return "fail", "edge log shows 413 was proxied upstream (upstream_time present), not rejected at edge"
     return "pass", "413 rejected at edge (1 MiB limit; matching edge log has empty upstream_time)"
 
