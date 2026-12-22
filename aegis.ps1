@@ -114,7 +114,9 @@ function Invoke-Keys {
 
     # Validate before touching authorized_keys: one ed25519 key that belongs to the private key.
     $pub = (Get-Content -LiteralPath $pubFile -Raw).Trim()
-    if ($pub -notmatch '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( \S.*)?$') {
+    # Key material is case-sensitive: -c* operators throughout (PowerShell's
+    # default -match/-ne ignore case, so a case-only typo would pass).
+    if ($pub -cnotmatch '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( \S.*)?$') {
         Fail 'pki/out/id_ed25519.pub is not a single ssh-ed25519 public key. Nothing was changed.'
     }
     # Capture all output first: Select-Object -First in the pipeline would stop
@@ -123,7 +125,7 @@ function Invoke-Keys {
     $derivedExit = $LASTEXITCODE
     $derivedKey = $null
     if ($derivedOut.Count -gt 0) { $derivedKey = ("$($derivedOut[0])".Trim() -split ' ')[1] }
-    if ($derivedExit -ne 0 -or $derivedKey -ne ($pub -split ' ')[1]) {
+    if ($derivedExit -ne 0 -or $derivedKey -cne ($pub -split ' ')[1]) {
         Fail 'pki/out/id_ed25519.pub does not match pki/out/id_ed25519. Nothing was changed.'
     }
 
@@ -134,7 +136,7 @@ function Invoke-Keys {
     if (Test-Path -LiteralPath $authFile -PathType Leaf) {
         $current = [System.IO.File]::ReadAllText($authFile)
     }
-    if ($current -ne $content) {
+    if ($current -cne $content) {
         $tmp = $authFile + '.tmp'
         [System.IO.File]::WriteAllText($tmp, $content, (New-Object System.Text.UTF8Encoding($false)))
         Move-Item -LiteralPath $tmp -Destination $authFile -Force
@@ -234,6 +236,15 @@ function Invoke-Certs {
     }
 }
 
+# Shared by up and restart (mirrors `make prepare`): HTTPS port contract, then
+# PKI, then SSH key files. Invoke-Keys is a no-op when the files are valid;
+# without authorized_keys, Docker would bind-mount a directory in its place.
+function Invoke-Prerequisites {
+    Assert-HttpsPort
+    Assert-Pki
+    Invoke-Keys
+}
+
 function Show-Help {
     @'
 Aegis - hardened web server edge (Windows entrypoint)
@@ -302,11 +313,7 @@ switch ($Command) {
     'up' {
         Assert-Docker
         Assert-Env
-        Assert-HttpsPort
-        Assert-Pki
-        # Always prepare the SSH key files (a no-op when valid). Without
-        # authorized_keys, Docker would bind-mount a directory in its place.
-        Invoke-Keys
+        Invoke-Prerequisites
         Write-Step 'Starting Aegis (build + detach)'
         Invoke-Compose @('up', '-d', '--build')
         Invoke-Compose @('ps')
@@ -333,6 +340,8 @@ switch ($Command) {
     'restart' {
         Assert-Docker
         Assert-Env
+        Invoke-Prerequisites
+        # No --build: restart reuses the existing images.
         Invoke-Compose @('up', '-d')
         Invoke-Compose @('ps')
     }

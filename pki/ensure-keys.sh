@@ -15,6 +15,8 @@ die() { echo "keys: ERROR: $*" >&2; exit 1; }
 
 command -v ssh-keygen >/dev/null 2>&1 || die "ssh-keygen not found (install openssh-client)."
 mkdir -p "$OUT"
+# A pki/out created by the (root) certificate container cannot take the key.
+[ -w "$OUT" ] || die "pki/out is not writable by $(id -un) (owner: $(stat -c %U "$OUT" 2>/dev/null || echo unknown)). An older certificate run created it as root. Fix the directory only, then rerun: sudo chown $(id -u):$(id -g) pki/out"
 
 # Docker creates a root-owned directory at a missing bind-mount source.
 [ -d "$AUTH" ] && die "pki/out/authorized_keys is a directory (Docker creates one when the file is missing at start). Remove it, then rerun: sudo rm -r pki/out/authorized_keys"

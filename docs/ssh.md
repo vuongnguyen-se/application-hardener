@@ -133,6 +133,7 @@ docker exec aegis-bastion tail -n 20 /var/log/auth.log
 | `Permission denied (publickey)` as `ops` | key missing or changed | `.\aegis.ps1 keys`, then `docker compose restart bastion` (keys are copied at start) |
 | `REMOTE HOST IDENTIFICATION HAS CHANGED` | volumes were reset | delete `pki\out\known_hosts` |
 | bastion exits: `authorized_keys missing, empty or without an ssh-ed25519 key` | `pki\out` was deleted | `.\aegis.ps1 keys` |
+| `make up`/`certs`/`keys` stop: `pki/out is not writable` (Linux/WSL) | an older certificate run created `pki/out` as root | `sudo chown $(id -u):$(id -g) pki/out` (the directory only; the keys inside keep their owners), then rerun |
 | `keys`/`up` stop: `authorized_keys is a directory` | Docker created a directory because the file was missing when the stack started | `Remove-Item -Recurse pki\out\authorized_keys` (Linux: `sudo rm -r pki/out/authorized_keys`), then `.\aegis.ps1 keys` |
 | `keys`/`up` stop: `private key is missing` | `id_ed25519.pub` exists without `id_ed25519` | restore `id_ed25519` from backup, or delete `id_ed25519.pub` to create a new lab key |
 | `keys`/`up` stop: `does not match` or `not a single ssh-ed25519 public key` | `id_ed25519.pub` was edited or replaced | delete `id_ed25519.pub`; the next `keys` recovers it from the private key |
@@ -140,13 +141,19 @@ docker exec aegis-bastion tail -n 20 /var/log/auth.log
 
 ## Key files
 
-`.\aegis.ps1 keys` and `make keys` (both run by `up`) never delete or replace the private key.
-A missing `id_ed25519.pub` is recovered from it. `authorized_keys` is written only after the
-public key is checked against the private key, and only when its content changes. Regression
-test (runs on scratch copies; the real `pki\out` is not touched):
+`.\aegis.ps1 keys` and `make keys` (both run by `up` and `restart`) never delete or replace the
+private key. A missing `id_ed25519.pub` is recovered from it. `authorized_keys` is written only
+after the public key is checked against the private key (case-sensitive), and only when its
+content changes. On Linux/WSL, `make` creates `pki/out` as you before the certificate container
+runs, so the root-owned CA and edge keys sit in a directory you own.
+
+Regression tests (each runs on scratch copies; the real `pki\out` is not touched):
 
 ```powershell
+# Linux path: make + ensure-keys.sh, including the non-root and restart cases
 docker run --rm -v "${PWD}:/src:ro" alpine:3.20 sh -c "apk add -q openssh-keygen make >/dev/null && sh /src/pki/test-ensure-keys.sh"
+# Windows path: aegis.ps1 keys
+powershell -ExecutionPolicy Bypass -File pki\test-keys.ps1
 ```
 
 ## Lab only
