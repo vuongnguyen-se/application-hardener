@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const { createChildHarness } = require('../test-support/process');
 const { TEST_TOKEN, UUID_RE, assertSecurityHeaders, assertNoTokenLeak, withServer } = require('../test-support/http');
 
 test('GET /api/health returns 200 with security headers and generated UUID', async () => {
@@ -269,5 +270,44 @@ test('server configures required HTTP timeouts', async () => {
     assert.equal(server.headersTimeout, 10_000);
     assert.equal(server.requestTimeout, 15_000);
     assert.equal(server.keepAliveTimeout, 5_000);
+  });
+});
+
+test('startup rejects missing, short and placeholder tokens before listening', { timeout: 6000 }, async (t) => {
+  for (const token of ['', 'x'.repeat(31), 'change-me-to-a-32-char-hex-token']) {
+    const proc = createChildHarness({ token });
+    t.after(() => proc.cleanup());
+    const result = await proc.exited;
+    assert.equal(result.code, 1);
+    assert.equal(result.signal, null);
+    assert.equal(result.stdout, '');
+    assert.deepEqual(JSON.parse(result.stderr), { msg: 'invalid_api_token' });
+  }
+  const valid = createChildHarness({ token: 'a'.repeat(32) });
+  t.after(() => valid.cleanup());
+  await valid.waitForListening();
+});
+
+test('POST accepts mixed-case Bearer and caps the list at 500 including seeds', async () => {
+  await withServer({ token: TEST_TOKEN }, async ({ baseUrl }) => {
+    const url = baseUrl + '/api/items';
+    const create = () => fetch(url, {
+      method: 'POST',
+      headers: { Authorization: `bEaReR ${TEST_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'bounded' }),
+    });
+    for (let id = 3; id < 500; id++) {
+      const res = await create();
+      assert.equal(res.status, 201);
+      assert.equal((await res.json()).item.id, id);
+    }
+    const results = await Promise.all([create(), create()]);
+    assert.deepEqual(results.map(res => res.status).sort(), [201, 409]);
+    const conflict = results.find(res => res.status === 409);
+    assertSecurityHeaders(conflict);
+    assert.deepEqual(await conflict.json(), { error: 'items_full' });
+    const { items } = await (await fetch(url)).json();
+    assert.equal(items.length, 500);
+    assert.equal(items.at(-1).id, 500);
   });
 });

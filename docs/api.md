@@ -29,6 +29,7 @@ tokens, `X-Powered-By`, or `Server` headers are returned by the app.
 | `401` | `{ "error": "unauthorized" }` | Missing, malformed, or wrong Bearer token (also returned when `API_TOKEN` is empty) |
 | `404` | `{ "error": "not_found" }` | Unknown path (including `/`) |
 | `405` | `{ "error": "method_not_allowed" }` | Unsupported HTTP method on a known path (includes `Allow` header) |
+| `409` | `{ "error": "items_full" }` | The process already holds 500 items, including the two seeds |
 | `413` | `{ "error": "payload_too_large" }` | Request body exceeds 4 KiB (4096 bytes) |
 | `417` | `{ "error": "expectation_failed" }` | Unsupported or mixed HTTP/1.1 expectations. Only a single `100-continue` is accepted (case-insensitive). The app closes the connection after 417. |
 | `500` | `{ "error": "internal_error" }` | Unexpected server error |
@@ -51,6 +52,8 @@ tokens, `X-Powered-By`, or `Server` headers are returned by the app.
   (`edge`) sets `proxy_set_header X-Forwarded-For $remote_addr;` to overwrite client-supplied
   values.
 - HTTP timeouts: `headersTimeout = 10s`, `requestTimeout = 15s`, `keepAliveTimeout = 5s`.
+- Startup requires an API token of at least 32 characters. Replace the example placeholder.
+  The Bearer scheme is case-insensitive. Token values are case-sensitive.
 - Auth comparison hashes both tokens with SHA-256 and compares fixed 32-byte buffers using
   `crypto.timingSafeEqual`. `API_TOKEN` is never logged or echoed.
 - Note: `API_TOKEN` is passed via Compose environment for this lab; use Docker secrets or
@@ -62,22 +65,17 @@ Run these examples in Windows PowerShell 5.1 with the edge running. Set
 `$env:API_TOKEN` in this shell to the value configured for the app. Compose
 reads its own `.env` file. The examples send ASCII JSON through stdin.
 
-### Current edge (Phase 1, HTTP `8080`)
+### Phase 2 HTTPS edge
+
+The edge generates its own request ID and forwards it to the app. Compare the
+response header with the health or whoami body. The lab CA is in `pki/out`.
 
 ```powershell
-curl.exe -sS -i -H "X-Request-ID: p3-health" http://localhost:8080/api/health
-curl.exe -sS http://localhost:8080/api/whoami
+curl.exe -sS -i --ssl-no-revoke --cacert pki\out\ca.crt https://localhost:8443/api/health
+curl.exe -sS -i --ssl-no-revoke --cacert pki\out\ca.crt https://localhost:8443/api/whoami
 
 # Expect 401, then 201. The final GET includes the new item.
-'{"title":"from edge"}' | curl.exe -sS -i -H "Content-Type: application/json" --data-binary '@-' http://localhost:8080/api/items
-'{"title":"from edge"}' | curl.exe -sS -i -H "Content-Type: application/json" -H "Authorization: Bearer $env:API_TOKEN" -H "X-Request-ID: p3-create-1" --data-binary '@-' http://localhost:8080/api/items
-curl.exe -sS http://localhost:8080/api/items
-```
-
-### After Phase 2 integrates (HTTPS `8443`)
-
-```powershell
-'{"title":"from edge"}' | curl.exe -sS -i --cacert pki/out/ca.crt -H "Content-Type: application/json" --data-binary '@-' https://localhost:8443/api/items
-'{"title":"from edge"}' | curl.exe -sS -i --cacert pki/out/ca.crt -H "Content-Type: application/json" -H "Authorization: Bearer $env:API_TOKEN" -H "X-Request-ID: tls-smoke-1" --data-binary '@-' https://localhost:8443/api/items
-curl.exe -sS --cacert pki/out/ca.crt https://localhost:8443/api/items
+'{"title":"from edge"}' | curl.exe -sS -i --ssl-no-revoke --cacert pki\out\ca.crt -H "Content-Type: application/json" --data-binary '@-' https://localhost:8443/api/items
+'{"title":"from edge"}' | curl.exe -sS -i --ssl-no-revoke --cacert pki\out\ca.crt -H "Content-Type: application/json" -H "Authorization: Bearer $env:API_TOKEN" --data-binary '@-' https://localhost:8443/api/items
+curl.exe -sS --ssl-no-revoke --cacert pki\out\ca.crt https://localhost:8443/api/items
 ```

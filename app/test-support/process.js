@@ -51,7 +51,7 @@ ${observeSignals ? signalObserver : ''}
 const IPC_HOOK_SOURCE = bodyHook(true);
 const IPC_HOOK_URL = `data:text/javascript;base64,${Buffer.from(IPC_HOOK_SOURCE, 'utf8').toString('base64')}`;
 
-function createChildHarness({ useIpcHook = false, hookSource = null } = {}) {
+function createChildHarness({ useIpcHook = false, hookSource = null, token = TEST_TOKEN } = {}) {
   const hookUrl = hookSource
     ? `data:text/javascript;base64,${Buffer.from(hookSource, 'utf8').toString('base64')}`
     : IPC_HOOK_URL;
@@ -63,7 +63,7 @@ function createChildHarness({ useIpcHook = false, hookSource = null } = {}) {
       ...process.env,
       HOST: '127.0.0.1',
       PORT: '0',
-      API_TOKEN: TEST_TOKEN,
+      API_TOKEN: token,
       TRUST_PROXY: '1',
     },
     stdio,

@@ -1,6 +1,6 @@
 ---
 title: "Phase 3: App Behind the Proxy"
-status: in-progress
+status: in-review
 ---
 
 # Phase 3: App Behind the Proxy
@@ -74,10 +74,10 @@ leaks nothing in headers or errors.
 - [x] P3-02 Bearer auth with constant-time compare; token never logged
 - [x] P3-03 Body cap 4 KiB + input validation + JSON-only errors
 - [x] P3-04 X-Request-ID / X-Forwarded-For handling behind `TRUST_PROXY` (T8 verified through real Nginx on loopback)
-- [x] P3-05 `node --test` suite (>= 10 cases incl. no `X-Powered-By`) (Ubuntu 51 passed; Windows 42 passed, 9 POSIX skips)
+- [x] P3-05 `node --test` suite (>= 10 cases incl. no `X-Powered-By`) (Ubuntu 53 passed, Windows 44 passed with 9 POSIX skips)
 - [x] P3-06 Hardened Dockerfile (non-root, read-only, cap_drop, healthcheck) (T35 passed)
 - [x] P3-07 Compose `app` block: `expose` only, `app-net` only (T35 passed)
-- [x] P3-08 `docs/api.md` (HTTP examples verified on PowerShell 5.1; T36 follows P2)
+- [x] P3-08 `docs/api.md` (T36 passed with PR #1 on PowerShell 5.1)
 
 ## Review evidence for R20-R25 (21 December 2026)
 
@@ -90,7 +90,7 @@ leaks nothing in headers or errors.
 | T8, proxy | Standalone Nginx used the repository proxy directives with a loopback upstream and temporary runtime paths. Health returned 200 and `p3-health` in header and body. Both whoami requests returned 200, IDs `p3-who-1` and `p3-who-2` matched in header and body, and both IP fields matched the access-log peer 127.0.0.1, including with client XFF 203.0.113.9. |
 | T35, container runtime | Built commit `0113303` on WSL Ubuntu with Engine 29.1.3, Compose 2.40.3 and Buildx 0.30.1. App image `51c7a36e413a` and edge image `be13112b51c2` both healthy. App UID 1000. Edge GET to app:3080/api/health returned 200 and status ok. Port 3080/tcp had no host binding and loopback connections failed from Windows and WSL. App joined only app-net, inspected Internal=true. Outbound HTTPS to example.com timed out after 5 s and direct IPv4 HTTP to 1.1.1.1 failed with ENETUNREACH. Inspect confirmed read-only root, tmpfs /tmp, CapDrop ALL, no-new-privileges:true, Memory=134217728 and PidsLimit=64. Removed the isolated Compose project after verification. |
 | T30/T34 | First SIGINT drained a partial POST with 201 and exit 0 on Ubuntu. Removing only the app SIGINT handler in a temporary copy caused the test to fail at the shutdown-log stage. A fresh app process returned the original two seeded items after an item had been created and read in the previous process. |
-| T36, HTTPS | Pending integration of the P2 TLS edge and project CA on this branch. Repeat the documented authenticated and unauthenticated POSTs and request-ID check on 8443. |
+| T36, HTTPS | Passed on 22 December in a temporary integration with PR #1 at `95cd01c`. Both services were healthy. Host port 18080 mapped to edge 8080 and returned 308 to HTTPS 8443. With the project CA, health and whoami returned 200 with matching edge-generated header and body IDs. Ubuntu curl and PowerShell 5.1 both returned 401 then 201 and GET included the created item. |
 
 ## Follow-up verification for R26-R32 (21 December 2026)
 
@@ -104,7 +104,14 @@ container names and edge bound to 127.0.0.1:18973 instead of 8080.
 | T43 | Docker Engine 29.1.3 on WSL Ubuntu. Direct host GET to app IP previously returned 200. With isolated IPv4 gateway mode both 127.0.0.1:3080 and app IP 172.19.0.1:3080 refused the connection. Edge reached app health, both containers were healthy, outbound IPv4 reported ENETUNREACH. |
 | T44-T46 | Through Compose Nginx, anonymous POST returned 401, authenticated POST returned 201 with ID 3, GET showed the new item. Health and both whoami request IDs matched headers and bodies. Both IP fields matched the access-log peer 172.18.0.1 with and without client XFF. |
 | T47 | After restarting only the app container, health recovered and GET through edge returned 200 with only seed IDs 1 and 2. |
-| T48 | HTTP checks complete. Phase remains in progress until T36 runs against the P2 TLS edge. |
+| T48 | HTTP checks and the T36 integration run passed. Merge the P2 edge before deploying P3. |
+
+## Issue #2 verification
+
+The startup test rejects empty, short and sample tokens with a fixed error and
+exit 1. A 32-character token starts the server. Two concurrent writes at 499
+items returned 201 and 409, leaving exactly 500 items. T6 passed 20 consecutive
+runs on `node:22-alpine` with the listener closed before the shutdown log.
 
 ## Success Criteria (mechanical)
 
@@ -113,7 +120,7 @@ container names and edge bound to 127.0.0.1:18973 instead of 8080.
 | Tests pass | `cd app; node --test` | all pass, exit 0 |
 | No host exposure | From the Docker host, test TCP 3080 on both loopback and the current app IP from Docker inspect. Verify edge health separately. | Both host connections fail, edge succeeds |
 | Reachable from edge | `docker exec aegis-edge wget -qO- http://app:3080/api/health` | JSON `"status":"ok"` |
-| Auth enforced | `PowerShell stdin POST in docs/api.md (HTTP now, --cacert after P2)` | `401` |
+| Auth enforced | `PowerShell HTTPS stdin POST in docs/api.md` | `401` |
 | Auth works | same + `-H "Authorization: Bearer $env:API_TOKEN"` | `201` |
 | No noise headers | `curl -sI ...` | no `X-Powered-By`, no `Server` from app |
 | App is non-root | `docker exec aegis-app id -u` | `1000` |
@@ -126,7 +133,10 @@ container names and edge bound to 127.0.0.1:18973 instead of 8080.
 - **In-memory data** resets on restart; explicitly out of scope (no DB phase).
 - **Trusting X-Forwarded-For** requires the edge to overwrite client values and all peers on
   `app-net` to be trusted. Isolated IPv4 gateway mode prevents ordinary host routing over
-  this bridge. It does not protect against an administrator with Docker access.
+  this bridge. Accepted risk for the Phase 7 threat model (issue #2): a compromised
+  app-net peer, including a future bastion, could spoof the reported client IP by
+  contacting the app directly. Use the edge access log for attribution and keep
+  write authorization independent of forwarded addresses.
 
 ## Next
 

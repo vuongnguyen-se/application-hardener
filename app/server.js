@@ -4,6 +4,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 
 const MAX_BODY_BYTES = 4096;
+const MAX_ITEMS = 500;
 const MAX_TITLE_LENGTH = 120;
 const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
@@ -57,7 +58,7 @@ function hasValidBearer(authHeader, expectedToken) {
     return false;
   }
   const parts = authHeader.split(' ');
-  if (parts.length !== 2 || parts[0] !== 'Bearer' || parts[1].length === 0) {
+  if (parts.length !== 2 || parts[0].toLowerCase() !== 'bearer' || parts[1].length === 0) {
     return false;
   }
   // Hash both sides to fixed 32-byte buffers so timingSafeEqual never throws or leaks length.
@@ -308,6 +309,11 @@ function createServer({ token = '', trustProxy = false, _inFlightBySocket = null
           return;
         }
 
+        if (items.length >= MAX_ITEMS) {
+          sendJson(res, 409, { error: 'items_full' }, requestId);
+          return;
+        }
+
         const item = {
           id: nextId++,
           title,
@@ -365,6 +371,10 @@ if (require.main === module) {
   const port = Number(process.env.PORT || 3080);
   const host = process.env.HOST || '0.0.0.0';
   const token = process.env.API_TOKEN || '';
+  if (token.trim().length < 32 || token.trim() === 'change-me-to-a-32-char-hex-token') {
+    console.error(JSON.stringify({ msg: 'invalid_api_token' }));
+    process.exit(1);
+  }
   const trustProxy = process.env.TRUST_PROXY === '1';
 
   const server = createServer({ token, trustProxy });
@@ -380,8 +390,8 @@ if (require.main === module) {
       return;
     }
     shuttingDown = true;
-    console.log(JSON.stringify({ msg: 'shutting down', signal }));
     server.close(() => process.exit(0));
+    console.log(JSON.stringify({ msg: 'shutting down', signal }));
     server.closeIdleConnections();
     setTimeout(() => process.exit(1), 5000).unref();
   }
