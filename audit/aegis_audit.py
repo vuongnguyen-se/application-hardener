@@ -298,9 +298,11 @@ class AuditContext:
                         incomplete.add(name)
                         continue
                     host_port_raw = binding.get("HostPort")
-                    try:
-                        host_port = int(str(host_port_raw))
-                    except (TypeError, ValueError):
+                    if not isinstance(host_port_raw, str) or not re.fullmatch(r"[0-9]{1,5}", host_port_raw):
+                        incomplete.add(name)
+                        continue
+                    host_port = int(host_port_raw)
+                    if not 1 <= host_port <= 65535:
                         incomplete.add(name)
                         continue
                     host_ip = str(binding.get("HostIp", "")).strip()

@@ -67,10 +67,12 @@ def check_net_01(ctx: AuditContext) -> tuple[str, str]:
     if cfg.mode == "hardened":
         expected_open.add(cfg.ssh_port)
 
+    states: dict[int, str] = {}
     open_ports: list[int] = []
     inconclusive: list[str] = []
     for port in probe_ports:
         reachable, detail = _probe(ctx, port)
+        states[port] = "connected" if reachable else detail
         if reachable:
             open_ports.append(port)
         elif detail != "refused":
@@ -98,27 +100,19 @@ def check_net_01(ctx: AuditContext) -> tuple[str, str]:
                 binding_issues.append(f"missing binding {name} {host}->{port}")
 
     unexpected_open = [p for p in open_ports if p not in expected_open]
-    missing_core = [p for p in (cfg.http_port, cfg.https_port) if p not in open_ports]
+    core = (cfg.http_port, cfg.https_port)
+    edge_detail = ", ".join(f"{p}:{states[p]}" for p in core)
+    refused = any(states[p] == "refused" for p in core)
 
-    if unexpected_open or binding_issues:
-        parts: list[str] = []
+    if unexpected_open or binding_issues or refused:
+        parts = [f"edge probes {edge_detail}"]
         if unexpected_open:
             parts.append(f"unexpected open port(s): {_format_open_ports(unexpected_open, docker_ports)}")
         if binding_issues:
             parts.append(f"docker binding issue(s): {'; '.join(binding_issues)}")
         return "fail", f"fixed-list {probe_ports}: {'; '.join(parts)}"
-    if missing_core:
-        if any(p in missing_core for p in [int(item.split(":")[0]) for item in inconclusive]):
-            return (
-                "skip",
-                f"expected edge port probe inconclusive ({', '.join(inconclusive)}); open={open_ports}",
-            )
-        return (
-            "fail",
-            f"expected edge port(s) unreachable in {probe_ports}: {missing_core}; open={open_ports}",
-        )
     if inconclusive:
-        return "skip", f"inconclusive port probe(s) in {probe_ports}: {', '.join(inconclusive)}"
+        return "skip", f"edge probes {edge_detail}; inconclusive: {', '.join(inconclusive)}"
     if bindings is None or incomplete:
         return "skip", f"Docker bindings unavailable for {sorted(incomplete)}"
     return "pass", f"fixed-list probe {probe_ports}: open={open_ports}; {len(bindings)} loopback binding(s) matched"
@@ -127,7 +121,8 @@ def check_net_01(ctx: AuditContext) -> tuple[str, str]:
 def check_net_02(ctx: AuditContext) -> tuple[str, str]:
     app_port = ctx.config.app_port
     reachable, detail = _probe(ctx, app_port)
-    bindings = ctx.aegis_port_bindings()
+    incomplete: set[str] = set()
+    bindings = ctx.aegis_port_bindings(incomplete)
     docker_ports: dict[int, list[str]] | None = None
     if bindings is not None:
         docker_ports = {}
@@ -164,12 +159,10 @@ def check_net_02(ctx: AuditContext) -> tuple[str, str]:
             "skip",
             f"app port {app_port} refused, but {ctx.config.app_container} health is {health}; cannot prove isolation",
         )
-    net_settings = app_info.get("NetworkSettings")
-    ports_field = net_settings.get("Ports") if isinstance(net_settings, dict) else None
-    if not isinstance(ports_field, dict):
+    if ctx.config.app_container in incomplete:
         return (
             "skip",
-            f"app port {app_port} refused, but Docker Ports metadata unavailable for {ctx.config.app_container}",
+            f"app port {app_port} refused, but Docker Ports metadata incomplete for {ctx.config.app_container}",
         )
     return "pass", f"app port {app_port} refused; {ctx.config.app_container} running and healthy without host binding"
 

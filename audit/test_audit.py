@@ -447,6 +447,57 @@ class HeaderChecksTests(unittest.TestCase):
 
 
 class NetTlsHttpIsoLogTests(unittest.TestCase):
+    def test_n2_edge_refusal_takes_precedence_over_timeout(self):
+        for http, https, expected in (
+            ("refused", "timeout", "fail"),
+            ("timeout", "refused", "fail"),
+            ("connected", "timeout", "skip"),
+            ("connected", "refused", "fail"),
+        ):
+            with self.subTest(http=http, https=https):
+                def probe(host, port, timeout):
+                    state = {8080: http, 8443: https, 2222: "connected"}.get(port, "refused")
+                    return state == "connected", state
+
+                ctx = aegis_audit.AuditContext(config=aegis_audit.AuditConfig(),
+                                               docker_runner=_make_docker_stub(), tcp_probe=probe)
+                status, evidence = checks_net.check_net_01(ctx)
+                self.assertEqual(status, expected)
+                self.assertIn(f"8080:{http}", evidence)
+                self.assertIn(f"8443:{https}", evidence)
+
+    def test_n3_app_binding_completeness_and_confirmed_exposure(self):
+        missing = {"HostIp": "127.0.0.1"}
+        valid = {**missing, "HostPort": "3080"}
+        for bindings, reachable, expected in (
+            ([missing], False, "skip"),
+            ([{**missing, "HostPort": 3080}], False, "skip"),
+            ([{**missing, "HostPort": "invalid"}], False, "skip"),
+            ([None], False, "skip"),
+            (valid, False, "skip"),
+            ([missing, valid], False, "fail"),
+            ([missing], True, "fail"),
+            (None, False, "pass"),
+        ):
+            with self.subTest(bindings=bindings, reachable=reachable):
+                ports = _default_published_ports()
+                ports["aegis-app"]["3080/tcp"] = bindings
+                ctx = aegis_audit.AuditContext(
+                    config=aegis_audit.AuditConfig(),
+                    docker_runner=_make_docker_stub(published_ports=ports),
+                    tcp_probe=lambda h, p, t: (reachable, "connected" if reachable else "refused"),
+                )
+                self.assertEqual(checks_net.check_net_02(ctx)[0], expected)
+
+        ports = _default_published_ports()
+        ports["aegis-bastion"]["22/tcp"] = [missing]
+        ctx = aegis_audit.AuditContext(
+            config=aegis_audit.AuditConfig(),
+            docker_runner=_make_docker_stub(published_ports=ports),
+            tcp_probe=lambda h, p, t: (False, "refused"),
+        )
+        self.assertEqual(checks_net.check_net_02(ctx)[0], "pass")
+
     def test_r3_required_bindings_and_partial_inspect(self):
         def result(runner, http=8080):
             ctx = aegis_audit.AuditContext(
