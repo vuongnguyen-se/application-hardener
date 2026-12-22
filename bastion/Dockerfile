@@ -19,8 +19,10 @@ COPY --chmod=755 entrypoint.sh /entrypoint.sh
 
 EXPOSE 22
 
-# The banner check proves sshd answers, not just that the port is open.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD sh -c 'echo | nc -w 3 127.0.0.1 22 | grep -q "^SSH-2.0"'
+# Healthy only when both controls work: sshd answers with its banner (not just
+# an open port) AND fail2ban's sshd jail is running. Without the jail, brute
+# force is no longer banned, so the bastion must not report healthy.
+HEALTHCHECK --interval=30s --timeout=8s --start-period=15s --retries=3 \
+    CMD sh -c 'echo | nc -w 3 127.0.0.1 22 | grep -q "^SSH-2.0" && fail2ban-client status sshd >/dev/null 2>&1'
 
 ENTRYPOINT ["/sbin/tini", "--", "/entrypoint.sh"]
