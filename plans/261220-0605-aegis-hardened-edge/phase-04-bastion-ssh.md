@@ -98,7 +98,7 @@ only way to reach the private app network.
 - [x] P4-02 `sshd_config` hardened (key-only, no root, AllowUsers ops, modern crypto)
 - [x] P4-03 `entrypoint.sh`: host key persistence, syslogd, tail, fail2ban, sshd foreground
 - [x] P4-04 `jail.local` + `aegis-log` fallback action
-- [ ] P4-05 Compose `bastion` block: ports 2222, networks, caps, volumes, healthcheck
+- [x] P4-05 Compose `bastion` block: ports 2222, networks, caps, volumes, healthcheck
 - [ ] P4-06 `aegis.ps1 ssh`
 - [ ] P4-07 `brute-demo.ps1` + `unban` target
 - [ ] P4-08 `docs/ssh.md`

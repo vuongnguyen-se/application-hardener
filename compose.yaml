@@ -48,6 +48,47 @@ services:
       retries: 5
       start_period: 3s
 
+  bastion:
+    build:
+      context: ./bastion
+    container_name: aegis-bastion
+    restart: unless-stopped
+    environment:
+      # iptables-multiport, or aegis-log (record-only fallback). The entrypoint
+      # falls back automatically when iptables does not work in this kernel.
+      FAIL2BAN_BANACTION: "${FAIL2BAN_BANACTION:-iptables-multiport}"
+    ports:
+      # Bound to loopback only, like the edge.
+      - "127.0.0.1:${BASTION_SSH_PORT:-2222}:22"
+    networks:
+      - mgmt-net
+      - app-net
+    # sshd needs these to start sessions (CHOWN..SYS_CHROOT) and stop them (KILL);
+    # NET_ADMIN/NET_RAW let fail2ban write iptables rules. Nothing else.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+      - SYS_CHROOT
+      - KILL
+      - NET_ADMIN
+      - NET_RAW
+    security_opt:
+      - no-new-privileges:true
+    # Not read-only: sshd writes pid/runtime files and fail2ban its database.
+    tmpfs:
+      - /run
+    volumes:
+      - ./pki/out/authorized_keys:/opt/aegis/authorized_keys:ro
+      - bastion-hostkeys:/etc/ssh/keys
+      - bastion-logs:/var/log
+    mem_limit: 128m
+    pids_limit: 64
+
 networks:
   # Carries the published edge port.
   edge-net:
@@ -59,3 +100,9 @@ networks:
   # Management plane (bastion). Declared now, used from phase 4.
   mgmt-net:
     driver: bridge
+
+volumes:
+  # Persisted so the bastion fingerprint survives rebuilds.
+  bastion-hostkeys:
+  # auth.log, read by fail2ban (and Promtail in phase 7).
+  bastion-logs:

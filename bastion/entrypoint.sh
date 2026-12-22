@@ -43,7 +43,28 @@ syslogd -n -S -O "$AUTH_LOG" -s 1024 -b 1 &
 # 4. Mirror the log to stdout so `docker compose logs bastion` shows it.
 tail -n 0 -F "$AUTH_LOG" 2>/dev/null &
 
-# 5. fail2ban. Use iptables when this kernel allows it, else the aegis-log
+# 5. Egress lock: the bastion may talk to its own networks (app-net, mgmt-net)
+#    and answer connections, nothing else. mgmt-net cannot be `internal`
+#    (Docker does not publish ports from internal networks), so the "no
+#    internet" rule is enforced here. ops is not root and cannot change it.
+if iptables -w -L -n >/dev/null 2>&1; then
+    iptables -w -F OUTPUT
+    iptables -w -A OUTPUT -o lo -j ACCEPT
+    iptables -w -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    # The default gateway is the Docker host: block it before allowing its subnet.
+    for gw in $(ip -4 route show default | awk '{print $3}'); do
+        iptables -w -A OUTPUT -d "$gw" -j REJECT
+    done
+    for net in $(ip -4 route show scope link | awk '{print $1}'); do
+        iptables -w -A OUTPUT -d "$net" -j ACCEPT
+    done
+    iptables -w -A OUTPUT -j REJECT
+    log 'egress: own networks only (internet and Docker host blocked)'
+else
+    log 'WARNING: iptables unusable here; egress is NOT restricted'
+fi
+
+# 6. fail2ban. Use iptables when this kernel allows it, else the aegis-log
 #    fallback that only records bans (see action.d/aegis-log.conf).
 banaction="${FAIL2BAN_BANACTION:-iptables-multiport}"
 if [ "$banaction" != 'aegis-log' ] && ! iptables -w -L -n >/dev/null 2>&1; then
@@ -56,7 +77,7 @@ printf '%s\n' "$banaction" > "$BANACTION_FILE"
 log "fail2ban banaction: $banaction"
 fail2ban-client -x start >/dev/null
 
-# 6. sshd in the foreground (not exec'd, so the trap can stop fail2ban).
+# 7. sshd in the foreground (not exec'd, so the trap can stop fail2ban).
 #    No -e: sshd must log through syslog, which is what fail2ban reads.
 /usr/sbin/sshd -D &
 sshd_pid=$!

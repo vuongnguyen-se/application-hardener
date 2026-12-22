@@ -138,6 +138,11 @@ switch ($Command) {
     'up' {
         Assert-Docker
         Assert-Env
+        # Without authorized_keys, Docker would bind-mount an empty directory
+        # in its place and the bastion would refuse to start.
+        if (-not (Test-Path -LiteralPath (Join-Path $Root 'pki/out/authorized_keys'))) {
+            Invoke-Keys
+        }
         Write-Step 'Starting Aegis (build + detach)'
         Invoke-Compose @('up', '-d', '--build')
         Invoke-Compose @('ps')
