@@ -7,12 +7,19 @@ evidence, and an opt-in Loki/Promtail/Grafana observability profile.
 
 Repo: <https://github.com/vuongnguyen-se/application-hardener> - Compose project: `aegis`
 
-**Status: Phases 1-2 merged, Phase 4 in review** - hardened HTTPS edge (TLS 1.2/1.3, security
-headers, rate limits, read-only non-root container) in front of the app, plus a key-only SSH
-bastion with fail2ban. The hardened app (phase 3) is in review; audit, evidence and
-observability land in phases 5-7, CI/release in phase 8.
+**Status: Phases 1-3 merged, Phase 4 in review** - hardened HTTPS edge (TLS 1.2/1.3, security
+headers, rate limits, read-only non-root container) in front of a hardened private API on an
+isolated network, plus a key-only SSH bastion with fail2ban. Audit, evidence and observability
+land in phases 5-7, CI/release in phase 8.
 
 ## Quickstart (Windows)
+
+Use [Docker Engine 28.0.0 or later](https://docs.docker.com/engine/release-notes/28/)
+for the internal bridge gateway mode `isolated`. We verified host isolation and
+edge-to-app connectivity on Linux Engine 29.1.3 in WSL Ubuntu. The internal `app-net` bridge has no host IPv4 gateway. If upgrading
+an existing stack, recreate its network in a maintenance window with
+`docker compose down` followed by `docker compose up -d --build`.
+This restarts the app and discards its in-memory items.
 
 ```powershell
 Copy-Item .env.example .env    # then set API_TOKEN (see comment in .env.example)
