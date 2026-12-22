@@ -12,6 +12,12 @@ Hardening lands in phases 2-7, CI/release in phase 8.
 
 ## Quickstart (Windows)
 
+Use Docker Engine with bridge gateway mode `isolated` (tested on Linux Engine
+29.1.3). The internal `app-net` bridge has no host IPv4 gateway. If upgrading
+an existing stack, recreate its network in a maintenance window with
+`docker compose down` followed by `docker compose up -d --build`.
+This restarts the app and discards its in-memory items.
+
 ```powershell
 Copy-Item .env.example .env    # then set API_TOKEN (see comment in .env.example)
 .\aegis.ps1 up

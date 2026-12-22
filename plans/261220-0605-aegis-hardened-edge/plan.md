@@ -88,7 +88,7 @@ the app listens on **3080** inside its own network namespace, and nothing on thi
 |---|-------|-------|------|--------|
 | 1 | [Foundation & Contracts](./phase-01-start.md) | Dev A | 4h | Done |
 | 2 | [Hardened Edge & TLS](./phase-02-edge-hardening.md) | Dev A | 6h | Pending |
-| 3 | [App Behind Proxy](./phase-03-app-behind-proxy.md) | Dev B | 4h | Pending |
+| 3 | [App Behind Proxy](./phase-03-app-behind-proxy.md) | Dev B | 4h | In progress: HTTP and container checks passed, HTTPS T36 awaits P2 |
 | 4 | [Bastion & SSH](./phase-04-bastion-ssh.md) | Dev A | 5h | Pending |
 | 5 | [Audit Harness](./phase-05-audit-harness.md) | Dev B | 8h | Pending |
 | 6 | [Baseline vs Hardened Evidence](./phase-06-baseline-evidence.md) | Dev B | 5h | Pending |
