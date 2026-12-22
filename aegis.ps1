@@ -14,7 +14,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config')]
+    [ValidateSet('help', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'keys')]
     [string]$Command = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -63,6 +63,43 @@ function Invoke-Compose {
     }
 }
 
+function Invoke-Keys {
+    $pkiDir = Join-Path $Root 'pki/out'
+    $keyFile = Join-Path $pkiDir 'id_ed25519'
+    $pubFile = $keyFile + '.pub'
+    $authFile = Join-Path $pkiDir 'authorized_keys'
+
+    if (-not (Get-Command ssh-keygen -ErrorAction SilentlyContinue)) {
+        Fail 'ssh-keygen not found. Install the Windows OpenSSH Client (Settings > Optional features).'
+    }
+    if (-not (Test-Path -LiteralPath $pkiDir)) {
+        New-Item -ItemType Directory -Path $pkiDir | Out-Null
+    }
+
+    if ((Test-Path -LiteralPath $keyFile) -and (Test-Path -LiteralPath $pubFile)) {
+        Write-Step 'Lab SSH key already exists (kept, not regenerated)'
+    }
+    else {
+        Write-Step 'Generating lab SSH key (ed25519, no passphrase) in pki/out'
+        Remove-Item -LiteralPath $keyFile, $pubFile -Force -ErrorAction SilentlyContinue
+        # PS 5.1 drops an empty native argument; '""' passes an empty passphrase.
+        & ssh-keygen -q -t ed25519 -N '""' -C 'aegis-lab' -f $keyFile
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $pubFile)) {
+            Fail 'ssh-keygen failed.'
+        }
+    }
+
+    # authorized_keys is rewritten from the .pub every run. LF endings, no BOM:
+    # sshd inside the Linux container rejects CRLF-terminated key lines.
+    $pub = (Get-Content -LiteralPath $pubFile -Raw).Trim()
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($authFile, $pub + "`n", $utf8NoBom)
+
+    Write-Host 'Lab key only: never reuse it outside this lab or copy it to a server.' -ForegroundColor Yellow
+    Write-Host ("private key     : {0}" -f $keyFile)
+    Write-Host ("authorized_keys : {0}" -f $authFile)
+}
+
 function Show-Help {
     @'
 Aegis - hardened web server edge (Windows entrypoint)
@@ -77,6 +114,7 @@ Commands:
   restart   Start/recreate containers without rebuilding images
   status    One-screen health summary
   config    Print the resolved compose configuration
+  keys      Generate the lab SSH keypair + authorized_keys in pki/out (kept if present)
   reset     down -v: also remove named volumes (destructive)
   help      Show this help
 
@@ -88,6 +126,9 @@ First run:  Copy-Item .env.example .env  (then fill API_TOKEN)
 switch ($Command) {
     'help' {
         Show-Help
+    }
+    'keys' {
+        Invoke-Keys
     }
     'config' {
         Assert-Docker

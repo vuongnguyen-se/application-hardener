@@ -1,6 +1,6 @@
 ---
 title: "Phase 4: Bastion & SSH Hardening"
-status: todo
+status: in-progress
 ---
 
 # Phase 4: Bastion & SSH Hardening
@@ -94,7 +94,7 @@ only way to reach the private app network.
 
 ## Todo
 
-- [ ] P4-01 `keys` target: lab ed25519 keypair + `authorized_keys` (LF)
+- [x] P4-01 `keys` target: lab ed25519 keypair + `authorized_keys` (LF)
 - [ ] P4-02 `sshd_config` hardened (key-only, no root, AllowUsers ops, modern crypto)
 - [ ] P4-03 `entrypoint.sh`: host key persistence, syslogd, tail, fail2ban, sshd foreground
 - [ ] P4-04 `jail.local` + `aegis-log` fallback action

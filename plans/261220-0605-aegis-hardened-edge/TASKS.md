@@ -84,7 +84,7 @@ P1 (A, everyone blocked)
 
 | Done | ID | Task | Est | Deps | Done when | Verify |
 |------|----|------|-----|------|-----------|--------|
-| [ ] | P4-01 | `keys` target: ed25519 lab keypair + `authorized_keys` | 0.5h | P1-05 | Key generated once, LF endings | `Get-Content pki/out/authorized_keys` |
+| [x] | P4-01 | `keys` target: ed25519 lab keypair + `authorized_keys` | 0.5h | P1-05 | Key generated once, LF endings | `Get-Content pki/out/authorized_keys` |
 | [ ] | P4-02 | `sshd_config`: key-only, no root, `AllowUsers ops`, modern crypto | 1h | P4-01 | Effective config correct | `docker exec aegis-bastion sshd -T` |
 | [ ] | P4-03 | `entrypoint.sh`: host key persistence, syslogd, tail, fail2ban, sshd | 1.25h | P4-02 | Logs reach stdout and `/var/log/auth.log` | `docker compose logs bastion` |
 | [ ] | P4-04 | `jail.local` + `aegis-log` fallback action | 0.75h | P4-03 | Jail active; fallback starts if iptables fails | `fail2ban-client status sshd` |

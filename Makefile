@@ -3,7 +3,7 @@ SHELL := /bin/sh
 COMPOSE_FILE ?= compose.yaml
 DC := docker compose -f $(COMPOSE_FILE)
 
-.PHONY: help up down ps logs restart status config reset
+.PHONY: help up down ps logs restart status config reset keys
 
 ## help: list targets
 help:
@@ -38,6 +38,14 @@ status:
 ## config: print resolved compose configuration
 config:
 	$(DC) config
+
+## keys: generate lab SSH keypair + authorized_keys in pki/out (kept if present)
+keys:
+	@mkdir -p pki/out
+	@[ -f pki/out/id_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C aegis-lab -f pki/out/id_ed25519
+	@printf '%s\n' "$$(cat pki/out/id_ed25519.pub)" > pki/out/authorized_keys
+	@echo "private key     : pki/out/id_ed25519"
+	@echo "authorized_keys : pki/out/authorized_keys"
 
 ## reset: also remove named volumes (destructive)
 reset:
