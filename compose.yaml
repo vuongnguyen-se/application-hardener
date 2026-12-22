@@ -15,7 +15,8 @@ services:
     ports:
       # Bound to loopback only: never reachable from the LAN.
       - "127.0.0.1:${EDGE_HTTP_PORT:-8080}:8080"
-      - "127.0.0.1:${EDGE_HTTPS_PORT:-8443}:8443"
+      # Fixed: the HTTP redirect targets 8443 (port contract, no override).
+      - "127.0.0.1:8443:8443"
     volumes:
       # TLS material from `aegis.ps1 certs`; read-only inside the container.
       - ./pki/out:/etc/nginx/pki:ro

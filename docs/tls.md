@@ -4,10 +4,30 @@ The edge (`aegis-edge`) terminates TLS on `127.0.0.1:8443` with a certificate is
 local lab CA. Plain HTTP on `127.0.0.1:8080` only redirects (`308`) to HTTPS.
 Lab use only: the CA is trusted by nothing except the clients you point at it.
 
+The HTTPS port is fixed at **8443** (port contract): the redirect targets it, so it cannot be
+overridden. `up` stops with an error if `EDGE_HTTPS_PORT` in `.env` is anything else.
+`EDGE_HTTP_PORT` can still be changed.
+
 ## Certificates
 
 `.\aegis.ps1 certs` (Linux/WSL: `make certs`) runs `pki/gen-certs.sh` inside `alpine:3.20`,
-so the host needs no openssl. `.\aegis.ps1 up` runs it automatically when the leaf is missing.
+so the host needs no openssl. `up` runs it automatically when `ca.crt`, `edge.crt` or
+`edge.key` is missing.
+
+What `gen-certs.sh` does depends on what is already in `pki/out/`:
+
+| State | Result |
+|---|---|
+| Empty | Creates the CA and the leaf (first run) |
+| CA and leaf complete | Nothing; `--force` rotates the leaf and keeps the CA |
+| CA complete, leaf file missing | Issues a new leaf from the existing CA |
+| CA incomplete (`ca.crt` or `ca.key` missing) | **Refuses, changes nothing**, exits 2 with recovery steps. A new CA would break every client that trusts the old `ca.crt`. Restore the file from backup, or replace the CA on purpose with `ROTATE_CA=1` (below). |
+
+Regression checks for these cases (runs on scratch copies, never touches `pki/out`):
+
+```powershell
+docker run --rm -v "${PWD}\pki:/src:ro" alpine:3.20 sh -c "apk add -q openssl >/dev/null && sh /src/test-gen-certs.sh"
+```
 
 | File in `pki/out/` (gitignored) | What | Lifetime |
 |---|---|---|
@@ -121,5 +141,7 @@ docker run --rm -e ROTATE_CA=1 -v "$PWD/pki:/pki" alpine:3.20 sh -c "apk add --n
 | `curl: (60) schannel: the revocation status is unknown` | Schannel revocation check, lab CA has no CRL | add `--ssl-no-revoke` |
 | `curl: (60)` without that message | CA not passed or not trusted | add `--cacert pki\out\ca.crt` |
 | Name mismatch | Host not in the SAN list | use `localhost`, `127.0.0.1`, or `aegis.local` via `--resolve` |
-| Edge exits with `cannot load certificate` | `pki/out` empty | `.\aegis.ps1 certs`, then `.\aegis.ps1 up` |
+| Edge exits with `cannot load certificate` | Leaf files missing and `up` was bypassed (plain `docker compose up`) | `.\aegis.ps1 up` (reissues the leaf) |
+| `pki: ERROR: CA is incomplete` | `ca.crt` or `ca.key` deleted | Restore it from backup; or `ROTATE_CA=1` to replace the CA on purpose |
+| `EDGE_HTTPS_PORT=... is not supported` | HTTPS port overridden in `.env` | Remove `EDGE_HTTPS_PORT` from `.env` (8443 is fixed) |
 | `sh: /pki/gen-certs.sh: not found` or `$'\r'` errors | Script checked out with CRLF | `.gitattributes` pins `*.sh` to LF; re-checkout the file |

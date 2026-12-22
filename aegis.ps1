@@ -68,6 +68,39 @@ function Invoke-Compose {
     }
 }
 
+function Get-EnvValue {
+    param([string]$Name, [string]$Default)
+    if (Test-Path -LiteralPath $EnvFile) {
+        foreach ($line in Get-Content -LiteralPath $EnvFile) {
+            if ($line -match ('^\s*' + [regex]::Escape($Name) + '\s*=\s*(.+?)\s*$')) {
+                return $Matches[1]
+            }
+        }
+    }
+    return $Default
+}
+
+# HTTPS is fixed at 8443 (port contract): the HTTP redirect targets 8443, so
+# publishing HTTPS anywhere else would send clients to a closed port.
+function Assert-HttpsPort {
+    $port = Get-EnvValue 'EDGE_HTTPS_PORT' '8443'
+    if ($port -ne '8443') {
+        Fail "EDGE_HTTPS_PORT=$port is not supported. HTTPS is fixed at 8443 because the HTTP redirect points there. Remove EDGE_HTTPS_PORT from your env file."
+    }
+}
+
+# The edge needs ca.crt, edge.crt and edge.key. If any is missing, gen-certs.sh
+# reissues the leaf from an intact CA, or stops with recovery steps when the CA
+# itself is incomplete (it never replaces a CA silently).
+function Assert-Pki {
+    $out = Join-Path $Root 'pki\out'
+    $missing = @('ca.crt', 'edge.crt', 'edge.key') | Where-Object { -not (Test-Path -LiteralPath (Join-Path $out $_)) }
+    if ($missing) {
+        Write-Step ("PKI incomplete (missing: {0})" -f ($missing -join ', '))
+        Invoke-Certs @()
+    }
+}
+
 function Invoke-Certs {
     param([string[]]$CertArgs)
     $pkiDir = Join-Path $Root 'pki'
@@ -119,9 +152,8 @@ switch ($Command) {
     'up' {
         Assert-Docker
         Assert-Env
-        if (-not (Test-Path -LiteralPath (Join-Path $Root 'pki\out\edge.crt'))) {
-            Invoke-Certs @()
-        }
+        Assert-HttpsPort
+        Assert-Pki
         Write-Step 'Starting Aegis (build + detach)'
         Invoke-Compose @('up', '-d', '--build')
         Invoke-Compose @('ps')

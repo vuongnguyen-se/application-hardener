@@ -5,7 +5,9 @@ DC := docker compose -f $(COMPOSE_FILE)
 # $(call gen_certs,<flags>): run pki/gen-certs.sh in alpine (host needs no openssl).
 gen_certs = docker run --rm -v "$(CURDIR)/pki:/pki" alpine:3.20 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh $(1)"
 
-.PHONY: help certs up down ps logs restart status config reset
+ENV_FILE := .env
+
+.PHONY: help certs check-https-port pki-ready up down ps logs restart status config reset
 
 ## help: list targets
 help:
@@ -15,12 +17,20 @@ help:
 certs:
 	$(call gen_certs,$(if $(FORCE),--force,))
 
-# `up` generates certificates first if they are missing.
-pki/out/edge.crt:
-	$(call gen_certs,)
+# HTTPS is fixed at 8443: the HTTP redirect points there (mirrors aegis.ps1).
+check-https-port:
+	@p=$$(sed -n 's/^[[:space:]]*EDGE_HTTPS_PORT[[:space:]]*=[[:space:]]*//p' $(ENV_FILE) 2>/dev/null | tr -d '\r ' | tail -n 1); \
+	if [ -n "$$p" ] && [ "$$p" != "8443" ]; then \
+		echo "ERROR: EDGE_HTTPS_PORT=$$p is not supported. HTTPS is fixed at 8443 because the HTTP redirect points there. Remove it from $(ENV_FILE)." >&2; exit 1; \
+	fi
+
+# Reissue the leaf when ca.crt, edge.crt or edge.key is missing; gen-certs.sh
+# stops with recovery steps instead of replacing an incomplete CA.
+pki-ready:
+	@[ -f pki/out/ca.crt ] && [ -f pki/out/edge.crt ] && [ -f pki/out/edge.key ] || $(call gen_certs,)
 
 ## up: build and start the stack
-up: pki/out/edge.crt
+up: check-https-port pki-ready
 	$(DC) up -d --build
 	$(DC) ps
 
