@@ -13,10 +13,12 @@ FAILED_RE = re.compile(r"Currently failed:\s*(\d+)", re.IGNORECASE)
 BANNED_RE = re.compile(r"Currently banned:\s*(\d+)", re.IGNORECASE)
 
 
-def _load_edge_log(ctx: AuditContext) -> tuple[str | None, str | None]:
-    if ctx.edge_log_text is not None or ctx.edge_log_error is not None:
+def load_edge_log(ctx: AuditContext, refresh: bool = False) -> tuple[str | None, str | None]:
+    if not refresh and (ctx.edge_log_text is not None or ctx.edge_log_error is not None):
         return ctx.edge_log_text, ctx.edge_log_error
 
+    ctx.edge_log_text = None
+    ctx.edge_log_error = None
     container = ctx.config.edge_container
     state, _ = ctx.inspect_container(container)
     if state in ("unavailable", "timeout", "missing", "stopped"):
@@ -35,15 +37,8 @@ def _load_edge_log(ctx: AuditContext) -> tuple[str | None, str | None]:
     return ctx.edge_log_text, ctx.edge_log_error
 
 
-def check_log_01(ctx: AuditContext) -> tuple[str, str]:
-    text, err = _load_edge_log(ctx)
-    if err is not None or text is None:
-        return "skip", err or "edge access log unavailable"
-
+def _parse_req_ids(text: str) -> tuple[list[str], int, int, set[str]]:
     lines = [line for line in text.splitlines() if line.strip()]
-    if not lines:
-        return "fail", "edge access log is empty (0 lines)"
-
     bad_lines = 0
     rows_with_req_id = 0
     seen_req_ids: set[str] = set()
@@ -60,45 +55,64 @@ def check_log_01(ctx: AuditContext) -> tuple[str, str]:
         if isinstance(req_id, str) and req_id.strip():
             rows_with_req_id += 1
             seen_req_ids.add(req_id.strip())
+    return lines, bad_lines, rows_with_req_id, seen_req_ids
 
+
+def check_log_01(ctx: AuditContext) -> tuple[str, str]:
+    text, err = load_edge_log(ctx, refresh=True)
+    if err is not None or text is None:
+        return "skip", err or "edge access log unavailable"
+
+    lines, bad_lines, rows_with_req_id, seen_req_ids = _parse_req_ids(text)
+    if not lines:
+        return "fail", "edge access log is empty (0 lines)"
     if bad_lines > 0:
         return "fail", f"{bad_lines}/{len(lines)} access log line(s) failed JSON parsing"
     if rows_with_req_id == 0:
         return "fail", f"{len(lines)} JSON line(s) parsed, but none contain request_id"
-
-    if ctx.request_ids:
-        matched = [rid for rid in ctx.request_ids if rid in seen_req_ids]
-        if not matched:
-            return (
-                "fail",
-                f"{rows_with_req_id}/{len(lines)} JSON line(s) have request_id, but none match current run",
-            )
+    if not ctx.request_ids:
         return (
-            "pass",
-            f"{len(lines)} JSON line(s) parsed; {len(matched)} current request_id(s) correlated",
+            "skip",
+            f"{rows_with_req_id}/{len(lines)} JSON line(s) have request_id, but no current request_id captured to correlate",
         )
 
-    return "pass", f"{len(lines)} JSON line(s) parsed with request_id (no live request_id to correlate)"
+    matched = [rid for rid in ctx.request_ids if rid in seen_req_ids]
+    if not matched:
+        return (
+            "fail",
+            f"{rows_with_req_id}/{len(lines)} JSON line(s) have request_id, but none match current run",
+        )
+    return (
+        "pass",
+        f"{len(lines)} JSON line(s) parsed; {len(matched)} current request_id(s) correlated",
+    )
 
 
 def check_log_02(ctx: AuditContext) -> tuple[str, str]:
     if not ctx.config.token:
         return "skip", "API_TOKEN not set; cannot verify token absence in logs"
 
-    text, err = _load_edge_log(ctx)
+    text, err = load_edge_log(ctx)
     if err is not None or text is None:
         return "skip", err or "edge access log unavailable"
 
-    lines = [line for line in text.splitlines() if line.strip()]
+    lines, _, _, seen_req_ids = _parse_req_ids(text)
     if not lines:
         return "skip", "edge access log is empty; insufficient evidence"
 
-    if not ctx.auth_request_sent:
-        return "skip", "no authenticated request sent in this run; insufficient evidence"
-
+    # Always report a detected token leak even if the authenticated POST control failed or is missing.
     if ctx.config.token in text:
         return "fail", f"API_TOKEN literal detected in edge access log ({len(lines)} lines scanned; redacted)"
-    return "pass", f"API_TOKEN absent from {len(lines)} inspected edge log line(s)"
+
+    if not ctx.auth_request_id:
+        return "skip", "no successful authenticated POST (201 with X-Request-ID) in this run; insufficient evidence"
+
+    if ctx.auth_request_id not in seen_req_ids:
+        return (
+            "fail",
+            "authenticated POST request_id not found in edge access log (check log flush delay and retry)",
+        )
+    return "pass", f"API_TOKEN absent from {len(lines)} inspected edge log line(s); auth POST request_id matched"
 
 
 def check_log_03(ctx: AuditContext) -> tuple[str, str]:

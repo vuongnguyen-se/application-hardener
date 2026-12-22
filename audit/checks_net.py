@@ -12,6 +12,9 @@ if TYPE_CHECKING:
 DATASTORE_PORTS = (5432, 3306, 6379, 27017, 9200, 11211)
 
 
+LOOPBACK_IPS = ("127.0.0.1", "::1")
+
+
 def default_tcp_probe(host: str, port: int, timeout: float) -> tuple[bool, str]:
     try:
         with socket.create_connection((host, port), timeout=timeout):
@@ -46,6 +49,17 @@ def _format_open_ports(ports: list[int], docker_ports: dict[int, list[str]] | No
     return ", ".join(parts)
 
 
+def _expected_bindings(ctx: AuditContext) -> dict[tuple[str, str], int]:
+    cfg = ctx.config
+    expected = {
+        (cfg.edge_container, "8080/tcp"): cfg.http_port,
+        (cfg.edge_container, "8443/tcp"): cfg.https_port,
+    }
+    if cfg.mode == "hardened":
+        expected[(cfg.bastion_container, "22/tcp")] = cfg.ssh_port
+    return expected
+
+
 def check_net_01(ctx: AuditContext) -> tuple[str, str]:
     cfg = ctx.config
     probe_ports = list(dict.fromkeys([80, 443, cfg.http_port, cfg.https_port, cfg.ssh_port]))
@@ -54,80 +68,161 @@ def check_net_01(ctx: AuditContext) -> tuple[str, str]:
         expected_open.add(cfg.ssh_port)
 
     open_ports: list[int] = []
+    inconclusive: list[str] = []
     for port in probe_ports:
-        reachable, _ = _probe(ctx, port)
+        reachable, detail = _probe(ctx, port)
         if reachable:
             open_ports.append(port)
+        elif detail != "refused":
+            inconclusive.append(f"{port}:{detail}")
 
-    unexpected = [p for p in open_ports if p not in expected_open]
+    bindings = ctx.aegis_port_bindings()
+    docker_ports: dict[int, list[str]] | None = None
+    binding_issues: list[str] = []
+    if bindings is not None:
+        docker_ports = {}
+        expected_map = _expected_bindings(ctx)
+        for b in bindings:
+            docker_ports.setdefault(b.host_port, []).append(b.container)
+            if b.host_ip not in LOOPBACK_IPS:
+                ip_label = b.host_ip or "0.0.0.0/all"
+                binding_issues.append(f"{b.container} {b.container_port} bound to non-loopback {ip_label}:{b.host_port}")
+            exp_port = expected_map.get((b.container, b.container_port))
+            if exp_port is None or b.host_port != exp_port:
+                binding_issues.append(f"unexpected binding {b.container} {b.host_ip}:{b.host_port}->{b.container_port}")
+
+    unexpected_open = [p for p in open_ports if p not in expected_open]
     missing_core = [p for p in (cfg.http_port, cfg.https_port) if p not in open_ports]
 
-    if unexpected:
-        docker_ports = ctx.aegis_published_ports()
-        return (
-            "fail",
-            f"unexpected reachable port(s) in {probe_ports}: {_format_open_ports(unexpected, docker_ports)}",
-        )
+    if unexpected_open or binding_issues:
+        parts: list[str] = []
+        if unexpected_open:
+            parts.append(f"unexpected open port(s): {_format_open_ports(unexpected_open, docker_ports)}")
+        if binding_issues:
+            parts.append(f"docker binding issue(s): {'; '.join(binding_issues)}")
+        return "fail", f"fixed-list {probe_ports}: {'; '.join(parts)}"
     if missing_core:
+        if any(p in missing_core for p in [int(item.split(":")[0]) for item in inconclusive]):
+            return (
+                "skip",
+                f"expected edge port probe inconclusive ({', '.join(inconclusive)}); open={open_ports}",
+            )
         return (
             "fail",
             f"expected edge port(s) unreachable in {probe_ports}: {missing_core}; open={open_ports}",
         )
-    return "pass", f"fixed-list probe {probe_ports}: open={open_ports}"
+    if inconclusive:
+        return "skip", f"inconclusive port probe(s) in {probe_ports}: {', '.join(inconclusive)}"
+    if bindings is None:
+        return "pass", f"fixed-list probe {probe_ports}: open={open_ports} (Docker bindings unavailable)"
+    return "pass", f"fixed-list probe {probe_ports}: open={open_ports}; {len(bindings)} loopback binding(s) matched"
 
 
 def check_net_02(ctx: AuditContext) -> tuple[str, str]:
     app_port = ctx.config.app_port
     reachable, detail = _probe(ctx, app_port)
-    docker_ports = ctx.aegis_published_ports()
+    bindings = ctx.aegis_port_bindings()
+    docker_ports: dict[int, list[str]] | None = None
+    if bindings is not None:
+        docker_ports = {}
+        for b in bindings:
+            docker_ports.setdefault(b.host_port, []).append(b.container)
+
     if reachable:
         owner = ""
         if docker_ports and app_port in docker_ports:
             owner = f" (published by {','.join(sorted(set(docker_ports[app_port])))})"
         return "fail", f"app port {app_port} is reachable on {ctx.config.target}{owner}"
 
-    app_state, _ = ctx.inspect_container(ctx.config.app_container)
-    if app_state in ("missing", "stopped"):
+    if bindings is not None:
+        app_bindings = [b for b in bindings if b.container == ctx.config.app_container]
+        if app_bindings:
+            desc = ", ".join(f"{b.host_ip or '0.0.0.0'}:{b.host_port}->{b.container_port}" for b in app_bindings)
+            return "fail", f"{ctx.config.app_container} publishes host binding(s): {desc}"
+        if app_port in docker_ports:
+            owners = ",".join(sorted(set(docker_ports[app_port])))
+            return "fail", f"docker reports port {app_port} published by {owners} despite probe={detail}"
+
+    if detail != "refused":
+        return "skip", f"app port {app_port} probe inconclusive ({detail}); cannot prove port is closed"
+
+    app_state, app_info = ctx.inspect_container(ctx.config.app_container)
+    if app_state != "running" or app_info is None:
         return (
             "skip",
-            f"app port {app_port} {detail}, but {ctx.config.app_container} is {app_state}; cannot prove isolation",
+            f"app port {app_port} refused, but {ctx.config.app_container} is {app_state}; cannot prove isolation",
         )
-    if docker_ports is not None and app_port in docker_ports:
-        owners = ",".join(sorted(set(docker_ports[app_port])))
-        return "fail", f"docker reports app port {app_port} published by {owners} despite probe={detail}"
-    if app_state == "running":
-        return "pass", f"app port {app_port} closed on host ({detail}); container running without host binding"
-    return "pass", f"app port {app_port} closed on host ({detail}; container binding state unavailable)"
+    health = ctx.container_health(ctx.config.app_container)
+    if health != "healthy":
+        return (
+            "skip",
+            f"app port {app_port} refused, but {ctx.config.app_container} health is {health}; cannot prove isolation",
+        )
+    net_settings = app_info.get("NetworkSettings")
+    ports_field = net_settings.get("Ports") if isinstance(net_settings, dict) else None
+    if not isinstance(ports_field, dict):
+        return (
+            "skip",
+            f"app port {app_port} refused, but Docker Ports metadata unavailable for {ctx.config.app_container}",
+        )
+    return "pass", f"app port {app_port} refused; {ctx.config.app_container} running and healthy without host binding"
 
 
 def check_net_03(ctx: AuditContext) -> tuple[str, str]:
     open_ports: list[int] = []
+    inconclusive: list[str] = []
     for port in DATASTORE_PORTS:
-        reachable, _ = _probe(ctx, port)
+        reachable, detail = _probe(ctx, port)
         if reachable:
             open_ports.append(port)
+        elif detail != "refused":
+            inconclusive.append(f"{port}:{detail}")
 
     if open_ports:
         docker_ports = ctx.aegis_published_ports()
+        extra = f"; inconclusive: {', '.join(inconclusive)}" if inconclusive else ""
         return (
             "fail",
-            f"fixed-list datastore probe found open port(s): {_format_open_ports(open_ports, docker_ports)}",
+            f"fixed-list datastore probe found open port(s): {_format_open_ports(open_ports, docker_ports)}{extra}",
         )
-    return "pass", f"all checked datastore ports closed: {list(DATASTORE_PORTS)}"
+    if inconclusive:
+        return "skip", f"datastore port probe inconclusive (not refused): {', '.join(inconclusive)}"
+    return "pass", f"all checked datastore ports refused: {list(DATASTORE_PORTS)}"
 
 
 def check_net_04(ctx: AuditContext) -> tuple[str, str]:
     ssh_port = ctx.config.ssh_port
     reachable, detail = _probe(ctx, ssh_port)
+    bindings = ctx.aegis_port_bindings()
+    bastion_bindings = (
+        [b for b in bindings if b.container == ctx.config.bastion_container and b.host_port == ssh_port]
+        if bindings is not None
+        else None
+    )
+
     if ctx.config.mode == "hardened":
-        if reachable:
-            return "pass", f"bastion SSH port {ssh_port} reachable on {ctx.config.target}"
-        return "fail", f"bastion SSH port {ssh_port} unreachable ({detail})"
+        if not reachable:
+            if detail != "refused":
+                return "skip", f"bastion SSH port {ssh_port} probe inconclusive ({detail})"
+            return "fail", f"bastion SSH port {ssh_port} refused on {ctx.config.target}"
+        bastion_state, _ = ctx.inspect_container(ctx.config.bastion_container)
+        if bastion_state in ("unavailable", "timeout"):
+            return "skip", f"port {ssh_port} reachable, but Docker unavailable to confirm {ctx.config.bastion_container} ownership"
+        if bastion_state != "running":
+            return "fail", f"port {ssh_port} reachable on host while {ctx.config.bastion_container} is {bastion_state} (unrelated listener)"
+        valid = [b for b in (bastion_bindings or []) if b.container_port == "22/tcp" and b.host_ip in LOOPBACK_IPS]
+        if not valid:
+            return "fail", f"port {ssh_port} reachable on host but not bound to loopback 22/tcp by {ctx.config.bastion_container}"
+        return "pass", f"bastion SSH port {ssh_port} reachable and owned by {ctx.config.bastion_container} ({valid[0].host_ip}:{ssh_port}->22/tcp)"
 
     # Baseline mode omits bastion; report absence as fail so baseline vs hardened scores stay comparable (P6).
     if reachable:
-        return "pass", f"SSH port {ssh_port} reachable in baseline mode"
-    return "fail", f"bastion SSH absent in baseline mode (port {ssh_port} {detail})"
+        if bastion_bindings:
+            return "pass", f"SSH port {ssh_port} reachable in baseline mode (owned by {ctx.config.bastion_container})"
+        return "fail", f"SSH port {ssh_port} reachable in baseline mode but not owned by {ctx.config.bastion_container}"
+    if detail != "refused":
+        return "skip", f"SSH port {ssh_port} probe inconclusive in baseline mode ({detail})"
+    return "fail", f"bastion SSH absent in baseline mode (port {ssh_port} refused)"
 
 
 def register(registry: CheckRegistry) -> None:

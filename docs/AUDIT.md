@@ -9,9 +9,10 @@ Python 3.11+ and zero `pip` packages).
 - Targets are restricted to loopback lab addresses: `localhost`, `127.0.0.1`, and `::1`.
 - Fixed port checks only (no wide port scans or network discovery).
 - `--insecure` is rejected in `hardened` mode; ordinary HTTPS certificate verification stays on.
+- `--out` and `--md` must resolve to distinct paths (rejected with exit `2` before overwriting).
 - `API_TOKEN` is read from the environment first so secrets do not appear in process listings.
-  `--token` is accepted for compatibility, and evidence/reports redact the literal token and any
-  `Bearer <value>` substring.
+  `--token` is accepted for compatibility, and CLI error messages never echo raw argument values.
+  Evidence and reports redact the literal token and any `Bearer <value>` substring.
 - Reports are written atomically via temporary sibling files and `os.replace`.
 
 ## Setup
@@ -113,12 +114,12 @@ should still be treated as incomplete evidence during manual review.
 
 | Order | Module | IDs | Notes |
 | --- | --- | --- | --- |
-| 1 | `audit/checks_net.py` | `NET-01..04` | 1.5s TCP probes on fixed ports; checks Docker ownership when available. |
-| 2 | `audit/checks_tls.py` | `TLS-01..06` | Modern controls first; `SECLEVEL=0` legacy probes; pure-stdlib DER leaf SPKI check. |
-| 3 | `audit/checks_http.py` | `HTTP-01..09` | No redirect following; collects HTTPS responses for `HDR-*`; burst runs last. |
-| 4 | `audit/checks_headers.py` | `HDR-01..09` | Pure functions aggregated across all observed HTTPS responses (incl. 404/405/413/429). |
-| 5 | `audit/checks_isolation.py` | `ISO-01..03` | 10s Docker timeout; egress check corroborates local control + `Internal=true`. |
-| 6 | `audit/checks_logs.py` | `LOG-01..03` | Correlates current `request_id`; checks token absence without printing secrets. |
+| 1 | `audit/checks_net.py` | `NET-01..04` | 1.5s TCP probes on fixed ports; requires explicit `refused` (timeouts `skip`), checks loopback Docker bindings, container health, and bastion ownership. |
+| 2 | `audit/checks_tls.py` | `TLS-01..06` | Modern controls first; `SECLEVEL=0` legacy probes (EOF/unrecognized errors `skip`, only protocol alerts `pass`); pure-stdlib DER leaf SPKI check. |
+| 3 | `audit/checks_http.py` | `HTTP-01..09` | No redirect following; `HTTP-07` rejects upstream `413` and verifies edge log `upstream_time`; `HTTP-08` requires `200 ok` control before/at burst start. |
+| 4 | `audit/checks_headers.py` | `HDR-01..09` | Pure functions aggregated across all observed HTTPS responses; `HDR-04` uses `X-Frame-Options: DENY` OR CSP `frame-ancestors 'none'`. |
+| 5 | `audit/checks_isolation.py` | `ISO-01..03` | 10s Docker timeout; `ISO-01/03` require HTTP `200` + `status=ok`; `ISO-02` separates TLS/timeout/tool errors and runs an external `https://example.com` control. |
+| 6 | `audit/checks_logs.py` | `LOG-01..03` | Correlates current `request_id` (no stale pass); `LOG-02` flags token leaks immediately and requires matched `201` auth POST `request_id` to pass. |
 
 ## Adding a check
 
@@ -134,8 +135,17 @@ should still be treated as incomplete evidence during manual review.
 ## Troubleshooting
 
 - **`TLS-01`/`TLS-02` report `skip`**: Local OpenSSL/Python refused to construct a TLS 1.0/1.1
-  client context with `DEFAULT:@SECLEVEL=0`. Run the audit from an environment whose OpenSSL
-  allows offering legacy ClientHello probes so refusal is attributable to the server.
+  client context with `DEFAULT:@SECLEVEL=0`, or the handshake returned EOF / an unrecognized SSL
+  error instead of an explicit server protocol-version alert.
+- **`HDR-04` OR semantics**: Passes when `X-Frame-Options: DENY` OR CSP `frame-ancestors 'none'`
+  is present (noting any weaker `X-Frame-Options` overridden by CSP). Adding `add_header
+  X-Frame-Options SAMEORIGIN` inside an Nginx location still fails because Nginx drops inherited
+  CSP and HSTS headers.
+- **`HTTP-07` edge log corroboration**: Rejects upstream app `413` JSON responses and checks the
+  matching edge access log row has empty `upstream_time`; if the log or `X-Request-ID` is absent,
+  `HTTP-07` returns `skip`.
+- **`ISO-02` external control**: Checks `https://example.com` from the auditor host so an offline
+  host or DNS outage produces `skip` instead of falsely proving container isolation.
 - **`TLS-01`/`TLS-02` report `cannot confirm: TLS 1.2/1.3 endpoint unreachable`**: Start the edge
   and verify `EDGE_HTTPS_PORT` before re-running.
 - **`TLS-06` leaf key parsing**: Reads the served leaf DER `SubjectPublicKeyInfo` directly

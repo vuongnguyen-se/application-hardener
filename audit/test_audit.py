@@ -6,8 +6,10 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 import io
 import json
+import os
 from pathlib import Path
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -103,12 +105,40 @@ def _make_ec_cert_der(curve_oid: str, not_after: datetime) -> bytes:
     return _make_synthetic_cert_der(checks_tls.OID_EC_PUBLIC_KEY, b"\x04" + b"\x01" * 64, not_after, curve_oid)
 
 
+def _default_published_ports() -> dict[str, dict[str, list[dict[str, str]] | None]]:
+    return {
+        "aegis-edge": {
+            "8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}],
+            "8443/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8443"}],
+        },
+        "aegis-app": {"3080/tcp": None},
+        "aegis-bastion": {"22/tcp": [{"HostIp": "127.0.0.1", "HostPort": "2222"}]},
+    }
+
+
+def _default_log_text(req_id: str = "req-good-001", req_413_id: str = "req-413-001", req_auth_id: str = "req-auth-001") -> str:
+    rows = [
+        {"time": "2026-12-22T12:00:00Z", "request_id": req_id, "status": 200, "upstream_time": "0.002"},
+        {"time": "2026-12-22T12:00:01Z", "request_id": req_auth_id, "status": 201, "upstream_time": "0.003"},
+        {"time": "2026-12-22T12:00:02Z", "request_id": req_413_id, "status": 413, "upstream_time": ""},
+    ]
+    return "\n".join(json.dumps(r) for r in rows) + "\n"
+
+
 def _make_good_http_requester(
     headers_override: dict[str, dict[str, str]] | None = None,
     req_id: str = "req-good-001",
+    req_auth_id: str = "req-auth-001",
+    req_413_id: str = "req-413-001",
     items_auth_status: int = 201,
     burst_429_at: int | None = 12,
+    health_status: int = 200,
+    first_burst_status: int | None = None,
+    body_limit_status: int = 413,
+    body_limit_ctype: str = "text/html",
+    body_limit_body: str = "<html>413 Request Entity Too Large</html>",
     error_body_override: dict[str, str] | None = None,
+    auth_error: str | None = None,
 ):
     headers_override = headers_override or {}
     error_body_override = error_body_override or {}
@@ -134,7 +164,11 @@ def _make_good_http_requester(
         resp_headers["Content-Type"] = "application/json"
         resp_headers["X-Request-ID"] = req_id
 
-        if path in ("/.env", "/.git/config", "/wp-login.php", "/phpmyadmin", "/xmlrpc.php"):
+        if label == "health":
+            status = health_status
+            if status != 200:
+                resp_body = '{"error":"unavailable"}'
+        elif path in ("/.env", "/.git/config", "/wp-login.php", "/phpmyadmin", "/xmlrpc.php"):
             status = 404
             resp_body = "<html>404</html>"
             resp_headers["Content-Type"] = "text/html"
@@ -147,18 +181,25 @@ def _make_good_http_requester(
             resp_body = '{"error":"not_found"}'
         elif path == "/api/items" and method == "POST":
             if label == "body_limit_1m":
-                status = 413
-                resp_body = "<html>413 Request Entity Too Large</html>"
-                resp_headers["Content-Type"] = "text/html"
+                status = body_limit_status
+                resp_body = body_limit_body
+                resp_headers["Content-Type"] = body_limit_ctype
+                resp_headers["X-Request-ID"] = req_413_id
             elif headers and "Authorization" in headers:
+                if auth_error is not None:
+                    return checks_http.HttpResult(None, auth_error)
                 status = items_auth_status
                 resp_body = '{"item":{"id":1}}' if status == 201 else '{"error":"items_full"}'
+                resp_headers["X-Request-ID"] = req_auth_id
             else:
                 status = 401
                 resp_body = '{"error":"unauthorized"}'
         elif label.startswith("burst_"):
             state["burst"] += 1
-            if burst_429_at is not None and state["burst"] >= burst_429_at:
+            if state["burst"] == 1 and first_burst_status is not None:
+                status = first_burst_status
+                resp_body = '{"status":"ok"}' if status == 200 else '{"error":"unavailable"}'
+            elif burst_429_at is not None and state["burst"] >= burst_429_at:
                 status = 429
                 resp_body = "<html>429</html>"
                 resp_headers["Content-Type"] = "text/html"
@@ -187,18 +228,22 @@ def _make_good_http_requester(
 def _make_docker_stub(
     missing_docker: bool = False,
     stopped_containers: set[str] | None = None,
+    health_map: dict[str, str | None] | None = None,
+    ports_present: bool = True,
     app_internal: bool = True,
     egress_rc: int = 2,
     egress_stderr: str = "ENETUNREACH",
+    wget_status_line: str = "  HTTP/1.1 200 OK\n",
     log_text: str | None = None,
     f2b_rc: int = 0,
     f2b_stdout: str = "Status for the jail: sshd\n   |- Currently failed:\t0\n   |- Currently banned:\t0\n",
-    published_ports: dict[str, dict[str, list[dict[str, str]]]] | None = None,
+    published_ports: dict[str, dict[str, list[dict[str, str]] | None]] | None = None,
 ):
     stopped = stopped_containers or set()
-    published = published_ports or {}
+    health_cfg = health_map or {}
+    published = _default_published_ports() if published_ports is None else published_ports
     if log_text is None:
-        log_text = json.dumps({"time": "2026-12-22T12:00:00Z", "request_id": "req-good-001", "status": 200}) + "\n"
+        log_text = _default_log_text()
 
     def runner(args: list[str], timeout: float) -> aegis_audit.ExecResult:
         if missing_docker:
@@ -208,15 +253,14 @@ def _make_docker_stub(
             if name in stopped:
                 return aegis_audit.ExecResult(1, "", f"Error: No such object: {name}")
             net_name = "aegis_app-net" if name == "aegis-app" else "aegis_edge-net"
-            payload = [
-                {
-                    "State": {"Running": True},
-                    "NetworkSettings": {
-                        "Ports": published.get(name, {}),
-                        "Networks": {net_name: {}},
-                    },
-                }
-            ]
+            state_obj: dict[str, object] = {"Running": True}
+            h_status = health_cfg.get(name, "healthy")
+            if h_status is not None:
+                state_obj["Health"] = {"Status": h_status}
+            net_settings: dict[str, object] = {"Networks": {net_name: {}}}
+            if ports_present:
+                net_settings["Ports"] = published.get(name, {})
+            payload = [{"State": state_obj, "NetworkSettings": net_settings}]
             return aegis_audit.ExecResult(0, json.dumps(payload), "")
         if args[:2] == ["network", "inspect"]:
             return aegis_audit.ExecResult(0, json.dumps([{"Internal": app_internal}]), "")
@@ -225,7 +269,7 @@ def _make_docker_stub(
             if container in stopped:
                 return aegis_audit.ExecResult(1, "", f"No such container: {container}")
             if "wget" in args:
-                return aegis_audit.ExecResult(0, '{"status":"ok","uptime":10}', "")
+                return aegis_audit.ExecResult(0, '{"status":"ok","uptime":10}', wget_status_line)
             if "node" in args:
                 return aegis_audit.ExecResult(egress_rc, "", egress_stderr)
             if "cat" in args:
@@ -352,15 +396,25 @@ class HeaderChecksTests(unittest.TestCase):
         ):
             self.assertEqual(fn(mixed)[0], "pass", fn.__name__)
 
-    def test_frame_protection_csp_alternative_and_sameorigin_regression(self) -> None:
+    def test_r5_frame_protection_or_semantics(self) -> None:
+        only_xfo = {"X-Frame-Options": "DENY"}
+        self.assertEqual(checks_headers.eval_hdr_04(only_xfo)[0], "pass")
+
         only_csp = {"Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'"}
         self.assertEqual(checks_headers.eval_hdr_04(only_csp)[0], "pass")
 
-        sameorigin = {
+        sameorigin_with_csp = {
             "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
             "X-Frame-Options": "SAMEORIGIN",
         }
-        self.assertEqual(checks_headers.eval_hdr_04(sameorigin)[0], "fail")
+        status, evidence = checks_headers.eval_hdr_04(sameorigin_with_csp)
+        self.assertEqual(status, "pass")
+        self.assertIn("overridden by CSP", evidence)
+
+        # Nginx add_header drop regression: SAMEORIGIN without CSP frame-ancestors fails.
+        both_weak = {"X-Frame-Options": "SAMEORIGIN", "Content-Security-Policy": "default-src 'none'"}
+        self.assertEqual(checks_headers.eval_hdr_04(both_weak)[0], "fail")
+        self.assertEqual(checks_headers.eval_hdr_04({})[0], "fail")
 
     def test_hsts_csp_server_and_powered_by_edge_cases(self) -> None:
         self.assertEqual(checks_headers.eval_hdr_01({"Strict-Transport-Security": "max-age=100"})[0], "fail")
@@ -393,6 +447,71 @@ class HeaderChecksTests(unittest.TestCase):
 
 
 class NetTlsHttpIsoLogTests(unittest.TestCase):
+    def test_r2_timeout_and_unknown_state_never_pass_net_02_03(self) -> None:
+        cfg = aegis_audit.AuditConfig(mode="hardened")
+        timeout_ctx = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(),
+            tcp_probe=lambda h, p, t: (False, "timeout"),
+        )
+        self.assertEqual(checks_net.check_net_02(timeout_ctx)[0], "skip")
+        self.assertEqual(checks_net.check_net_03(timeout_ctx)[0], "skip")
+
+        # Open datastore port still fails NET-03 even when another port times out.
+        mixed_ctx = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(),
+            tcp_probe=lambda h, p, t: (p == 5432, "connected" if p == 5432 else "timeout"),
+        )
+        self.assertEqual(checks_net.check_net_03(mixed_ctx)[0], "fail")
+
+        # Missing Docker or unhealthy app skips NET-02.
+        no_docker_ctx = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(missing_docker=True),
+            tcp_probe=lambda h, p, t: (False, "refused"),
+        )
+        self.assertEqual(checks_net.check_net_02(no_docker_ctx)[0], "skip")
+
+        unhealthy_ctx = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(health_map={"aegis-app": "unhealthy"}),
+            tcp_probe=lambda h, p, t: (False, "refused"),
+        )
+        self.assertEqual(checks_net.check_net_02(unhealthy_ctx)[0], "skip")
+
+        no_ports_ctx = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(ports_present=False),
+            tcp_probe=lambda h, p, t: (False, "refused"),
+        )
+        self.assertEqual(checks_net.check_net_02(no_ports_ctx)[0], "skip")
+
+    def test_r3_net_bindings_non_loopback_extra_port_and_ssh_owner(self) -> None:
+        cfg = aegis_audit.AuditConfig(mode="hardened")
+        bad_ports = _default_published_ports()
+        bad_ports["aegis-edge"]["8080/tcp"] = [{"HostIp": "0.0.0.0", "HostPort": "8080"}]
+        bad_ports["aegis-edge"]["9999/tcp"] = [{"HostIp": "127.0.0.1", "HostPort": "9999"}]
+        ctx_bad_bind = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(published_ports=bad_ports),
+            tcp_probe=lambda h, p, t: (p in (8080, 8443, 2222), "connected" if p in (8080, 8443, 2222) else "refused"),
+        )
+        s1, e1 = checks_net.check_net_01(ctx_bad_bind)
+        self.assertEqual(s1, "fail")
+        self.assertIn("non-loopback", e1)
+        self.assertIn("9999", e1)
+
+        # Port 2222 open while bastion is stopped must fail NET-04 as unrelated listener.
+        spoof_ssh = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(stopped_containers={"aegis-bastion"}),
+            tcp_probe=lambda h, p, t: (p in (8080, 8443, 2222), "connected" if p in (8080, 8443, 2222) else "refused"),
+        )
+        s4, e4 = checks_net.check_net_04(spoof_ssh)
+        self.assertEqual(s4, "fail")
+        self.assertIn("unrelated listener", e4)
+
     def test_net_checks_collisions_and_stopped_app(self) -> None:
         cfg = aegis_audit.AuditConfig(mode="hardened")
         ctx = aegis_audit.AuditContext(
@@ -422,6 +541,26 @@ class NetTlsHttpIsoLogTests(unittest.TestCase):
         self.assertEqual(checks_net.check_net_02(base_ctx)[0], "fail")
         self.assertEqual(checks_net.check_net_04(base_ctx)[0], "fail")
 
+    def test_r4_tls_eof_and_unrecognized_ssl_errors_are_inconclusive(self) -> None:
+        self.assertEqual(checks_tls._classify_ssl_error(ssl.SSLEOFError("EOF occurred"), legacy_probe=True)[0], "inconclusive")
+        self.assertEqual(checks_tls._classify_ssl_error(ssl.SSLError("INTERNAL_ERROR"), legacy_probe=True)[0], "inconclusive")
+        self.assertEqual(
+            checks_tls._classify_ssl_error(ssl.SSLError("TLSV1_ALERT_PROTOCOL_VERSION"), legacy_probe=True)[0],
+            "refused",
+        )
+
+        future = datetime.now(timezone.utc) + timedelta(days=90)
+        ec_der = _make_ec_cert_der("1.2.840.10045.3.1.7", future)
+
+        def eof_legacy(host, port, timeout, version_name, server_hostname, **kwargs):
+            if version_name in ("TLSv1.0", "TLSv1.1"):
+                return checks_tls.TlsProbeOutcome("inconclusive", "eof during handshake")
+            return checks_tls.TlsProbeOutcome("ok", "ok", protocol=version_name, cert_der=ec_der)
+
+        ctx_eof = aegis_audit.AuditContext(config=aegis_audit.AuditConfig(), tls_probe=eof_legacy)
+        self.assertEqual(checks_tls.check_tls_01(ctx_eof)[0], "skip")
+        self.assertEqual(checks_tls.check_tls_02(ctx_eof)[0], "skip")
+
     def test_tls_der_key_parser_and_failure_modes(self) -> None:
         future = datetime.now(timezone.utc) + timedelta(days=90)
         soon = datetime.now(timezone.utc) + timedelta(days=5)
@@ -443,7 +582,6 @@ class NetTlsHttpIsoLogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             checks_tls.parse_leaf_cert_info(b"\x30\x05\x00")
 
-        # Client unable to offer TLS 1.0 skips instead of silently passing.
         def client_unsup(host, port, timeout, version_name, server_hostname, **kwargs):
             if version_name == "TLSv1.0":
                 return checks_tls.TlsProbeOutcome("client_unsupported", "no protocols available")
@@ -452,7 +590,6 @@ class NetTlsHttpIsoLogTests(unittest.TestCase):
         ctx_unsup = aegis_audit.AuditContext(config=aegis_audit.AuditConfig(), tls_probe=client_unsup)
         self.assertEqual(checks_tls.check_tls_01(ctx_unsup)[0], "skip")
 
-        # Unreachable endpoint cannot confirm TLS 1.0 refusal.
         def unreachable(*args, **kwargs):
             return checks_tls.TlsProbeOutcome("unreachable", "ConnectionRefusedError")
 
@@ -461,7 +598,6 @@ class NetTlsHttpIsoLogTests(unittest.TestCase):
         self.assertEqual(s, "fail")
         self.assertIn("unreachable", e)
 
-        # Missing CA skips TLS-05; expiring and weak keys fail TLS-06.
         ctx_no_ca = aegis_audit.AuditContext(
             config=aegis_audit.AuditConfig(ca_path=Path("nonexistent/ca.crt")),
             tls_probe=_make_good_tls_probe(ec_der),
@@ -497,6 +633,60 @@ class NetTlsHttpIsoLogTests(unittest.TestCase):
             self.assertEqual(info["curve"], "P-256")
             self.assertTrue(info["meets_policy"])
 
+    def test_r6_r7_http_413_origin_and_503_control(self) -> None:
+        cfg = aegis_audit.AuditConfig(token=SENTINEL_TOKEN, rate_limit_delay=0.0)
+
+        # R6: app JSON 413 must FAIL (not prove edge 1 MiB limit).
+        ctx_app_413 = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(),
+            http_requester=_make_good_http_requester(
+                body_limit_ctype="application/json",
+                body_limit_body='{"error":"payload_too_large"}',
+            ),
+        )
+        s7, e7 = checks_http.check_http_07(ctx_app_413)
+        self.assertEqual(s7, "fail")
+        self.assertIn("upstream app", e7)
+
+        # R6: edge log showing upstream_time present must FAIL.
+        proxied_log = json.dumps({"request_id": "req-413-001", "status": 413, "upstream_time": "0.012"}) + "\n"
+        ctx_proxied_413 = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(log_text=proxied_log),
+            http_requester=_make_good_http_requester(),
+        )
+        self.assertEqual(checks_http.check_http_07(ctx_proxied_413)[0], "fail")
+
+        # R6: edge log unavailable skips instead of silently passing.
+        ctx_no_log_413 = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(missing_docker=True),
+            http_requester=_make_good_http_requester(),
+        )
+        self.assertEqual(checks_http.check_http_07(ctx_no_log_413)[0], "skip")
+
+        # R6: edge log matched with empty upstream_time passes.
+        ctx_edge_413 = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(),
+            http_requester=_make_good_http_requester(),
+        )
+        self.assertEqual(checks_http.check_http_07(ctx_edge_413)[0], "pass")
+
+        # R7: health 503 and first burst 503 must FAIL even if later requests return 429.
+        ctx_503_health = aegis_audit.AuditContext(
+            config=cfg,
+            http_requester=_make_good_http_requester(health_status=503, first_burst_status=503, burst_429_at=2),
+        )
+        self.assertEqual(checks_http.check_http_08(ctx_503_health)[0], "fail")
+
+        ctx_503_first = aegis_audit.AuditContext(
+            config=cfg,
+            http_requester=_make_good_http_requester(health_status=200, first_burst_status=503, burst_429_at=2),
+        )
+        self.assertEqual(checks_http.check_http_08(ctx_503_first)[0], "fail")
+
     def test_http_409_rate_limit_skip_and_stack_trace_detection(self) -> None:
         cfg = aegis_audit.AuditConfig(token=SENTINEL_TOKEN, rate_limit_delay=0.0)
 
@@ -521,7 +711,7 @@ class NetTlsHttpIsoLogTests(unittest.TestCase):
         self.assertIn("Traceback", e9)
         self.assertNotIn("boom", e9)
 
-    def test_iso_and_logs_degraded_and_token_leak(self) -> None:
+    def test_r8_r9_iso_and_logs_strict_evidence(self) -> None:
         cfg = aegis_audit.AuditConfig(token=SENTINEL_TOKEN)
 
         # Missing Docker skips ISO-* and LOG-*.
@@ -536,6 +726,36 @@ class NetTlsHttpIsoLogTests(unittest.TestCase):
         ):
             self.assertEqual(fn(no_docker)[0], "skip")
 
+        # R9: ISO-01/03 require HTTP 200 (204 with ok JSON must fail).
+        ctx_204 = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(wget_status_line="  HTTP/1.1 204 No Content\n"),
+        )
+        self.assertEqual(checks_isolation.check_iso_01(ctx_204)[0], "fail")
+        self.assertEqual(checks_isolation.check_iso_03(ctx_204)[0], "fail")
+
+        # R9: CERT_HAS_EXPIRED even with exit 2 must FAIL; timeout skips; failed external control skips.
+        ctx_cert = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(egress_rc=2, egress_stderr="CERT_HAS_EXPIRED"),
+            external_egress_control=lambda: (True, "HTTP 200"),
+        )
+        self.assertEqual(checks_isolation.check_iso_02(ctx_cert)[0], "fail")
+
+        ctx_to = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(egress_rc=6, egress_stderr="TimeoutError"),
+            external_egress_control=lambda: (True, "HTTP 200"),
+        )
+        self.assertEqual(checks_isolation.check_iso_02(ctx_to)[0], "skip")
+
+        ctx_ext_down = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(egress_rc=2, egress_stderr="ENETUNREACH"),
+            external_egress_control=lambda: (False, "TimeoutError"),
+        )
+        self.assertEqual(checks_isolation.check_iso_02(ctx_ext_down)[0], "skip")
+
         # Stopped bastion skips ISO-01/LOG-03 without breaking ISO-03.
         no_bastion = aegis_audit.AuditContext(config=cfg, docker_runner=_make_docker_stub(stopped_containers={"aegis-bastion"}))
         self.assertEqual(checks_isolation.check_iso_01(no_bastion)[0], "skip")
@@ -543,31 +763,52 @@ class NetTlsHttpIsoLogTests(unittest.TestCase):
         self.assertEqual(checks_isolation.check_iso_03(no_bastion)[0], "pass")
 
         # Missing node executable skips ISO-02; non-internal network fails ISO-02.
-        no_node = aegis_audit.AuditContext(config=cfg, docker_runner=_make_docker_stub(egress_rc=127, egress_stderr="node: not found"))
+        no_node = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(egress_rc=127, egress_stderr="node: not found"),
+            external_egress_control=lambda: (True, "HTTP 200"),
+        )
         self.assertEqual(checks_isolation.check_iso_02(no_node)[0], "skip")
-        bad_net = aegis_audit.AuditContext(config=cfg, docker_runner=_make_docker_stub(app_internal=False))
+        bad_net = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(app_internal=False),
+            external_egress_control=lambda: (True, "HTTP 200"),
+        )
         self.assertEqual(checks_isolation.check_iso_02(bad_net)[0], "fail")
 
-        # LOG-01 correlates request_id; LOG-02 detects token leak without printing it.
+        # R8: LOG-01 skips when request_ids is empty (stale log IDs never pass).
+        stale_ctx = aegis_audit.AuditContext(config=cfg, docker_runner=_make_docker_stub())
+        self.assertEqual(checks_logs.check_log_01(stale_ctx)[0], "skip")
+
+        # R8: POST timeout leaves auth_request_id empty -> LOG-02 skips on clean log, FAILS on leaked log.
+        timeout_post_ctx = aegis_audit.AuditContext(
+            config=cfg,
+            docker_runner=_make_docker_stub(),
+            http_requester=_make_good_http_requester(auth_error="TimeoutError"),
+        )
+        self.assertEqual(checks_http.check_http_06(timeout_post_ctx)[0], "fail")
+        self.assertEqual(timeout_post_ctx.auth_request_id, "")
+        self.assertEqual(checks_logs.check_log_02(timeout_post_ctx)[0], "skip")
+
         leaked_log = json.dumps({"request_id": "req-good-001", "note": SENTINEL_TOKEN}) + "\n"
-        leak_ctx = aegis_audit.AuditContext(
+        leak_no_ctrl = aegis_audit.AuditContext(
             config=cfg,
             docker_runner=_make_docker_stub(log_text=leaked_log),
             request_ids=["req-good-001"],
-            auth_request_sent=True,
+            auth_request_id="",
         )
-        self.assertEqual(checks_logs.check_log_01(leak_ctx)[0], "pass")
-        s2, e2 = checks_logs.check_log_02(leak_ctx)
+        self.assertEqual(checks_logs.check_log_01(leak_no_ctrl)[0], "pass")
+        s2, e2 = checks_logs.check_log_02(leak_no_ctrl)
         self.assertEqual(s2, "fail")
         self.assertNotIn(SENTINEL_TOKEN, e2)
 
-        # LOG-02 skips if no authenticated request was sent.
-        no_auth_ctx = aegis_audit.AuditContext(
+        # R8: clean log missing the matched auth_request_id row fails LOG-02.
+        missing_auth_row = aegis_audit.AuditContext(
             config=cfg,
-            docker_runner=_make_docker_stub(log_text=leaked_log),
-            auth_request_sent=False,
+            docker_runner=_make_docker_stub(log_text=json.dumps({"request_id": "req-good-001"}) + "\n"),
+            auth_request_id="req-auth-missing",
         )
-        self.assertEqual(checks_logs.check_log_02(no_auth_ctx)[0], "skip")
+        self.assertEqual(checks_logs.check_log_02(missing_auth_row)[0], "fail")
 
 
 class EndToEndAndCliTests(unittest.TestCase):
@@ -589,6 +830,7 @@ class EndToEndAndCliTests(unittest.TestCase):
                 tcp_probe=lambda h, p, t: (p in (8080, 8443, 2222), "connected" if p in (8080, 8443, 2222) else "refused"),
                 tls_probe=_make_good_tls_probe(cert_der),
                 http_requester=_make_good_http_requester(),
+                external_egress_control=lambda: (True, "HTTP 200"),
             )
             good_report = aegis_audit.build_report(cfg, aegis_audit.run_checks(registry, good_ctx))
             self.assertEqual(good_report["summary"]["total"], 34)
@@ -597,7 +839,6 @@ class EndToEndAndCliTests(unittest.TestCase):
             self.assertEqual(good_report["summary"]["verdict"], "PASS")
             self.assertNotIn(SENTINEL_TOKEN, json.dumps(good_report))
 
-            # Negative control: strip HSTS only on 405 method response.
             no_hsts = {k: v for k, v in GOOD_HEADERS.items() if k != "Strict-Transport-Security"}
             bad_ctx = aegis_audit.AuditContext(
                 config=cfg,
@@ -605,6 +846,7 @@ class EndToEndAndCliTests(unittest.TestCase):
                 tcp_probe=lambda h, p, t: (p in (8080, 8443, 2222), "connected" if p in (8080, 8443, 2222) else "refused"),
                 tls_probe=_make_good_tls_probe(cert_der),
                 http_requester=_make_good_http_requester(headers_override={"method:TRACE": no_hsts}),
+                external_egress_control=lambda: (True, "HTTP 200"),
             )
             bad_report = aegis_audit.build_report(cfg, aegis_audit.run_checks(registry, bad_ctx))
             hdr01 = next(r for r in bad_report["results"] if r["id"] == "HDR-01")
@@ -612,18 +854,40 @@ class EndToEndAndCliTests(unittest.TestCase):
             self.assertEqual(bad_report["summary"]["score"], 97)
             self.assertEqual(bad_report["summary"]["verdict"], "FAIL")
 
+    def test_r1_and_r10_cli_same_path_and_secret_non_echo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            same = Path(tmp) / "same"
+            same.write_text("keep-me", encoding="utf-8")
+            same_rel = Path(tmp) / "." / "same"
+            with redirect_stderr(io.StringIO()) as err:
+                rc = aegis_audit.main(["--out", str(same), "--md", str(same_rel), "--no-fail"])
+            self.assertEqual(rc, 2)
+            self.assertEqual(same.read_text(encoding="utf-8"), "keep-me")
+            self.assertIn("different file paths", err.getvalue())
+
+        # R10: mistyping API_TOKEN into --mode, --target, or unknown flag must never echo it.
+        with patch.dict(os.environ, {"API_TOKEN": SENTINEL_TOKEN}):
+            for bad_args in (
+                ["--mode", SENTINEL_TOKEN],
+                ["--target", SENTINEL_TOKEN],
+                ["--http-port", SENTINEL_TOKEN],
+                [f"--{SENTINEL_TOKEN}"],
+            ):
+                out_buf, err_buf = io.StringIO(), io.StringIO()
+                with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                    rc = aegis_audit.main(bad_args)
+                self.assertEqual(rc, 2, bad_args)
+                self.assertNotIn(SENTINEL_TOKEN, out_buf.getvalue())
+                self.assertNotIn(SENTINEL_TOKEN, err_buf.getvalue())
+
     def test_cli_validation_and_exit_codes(self) -> None:
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as cm:
                 aegis_audit.main(["--help"])
             self.assertEqual(cm.exception.code, 0)
 
-        err = io.StringIO()
-        with redirect_stderr(err):
-            rc = aegis_audit.main(["--target", "example.com"])
-        self.assertEqual(rc, 2)
-
         with redirect_stderr(io.StringIO()):
+            self.assertEqual(aegis_audit.main(["--target", "example.com"]), 2)
             self.assertEqual(aegis_audit.main(["--insecure"]), 2)
             self.assertEqual(aegis_audit.main(["--http-port", "99999"]), 2)
 
@@ -644,7 +908,6 @@ class EndToEndAndCliTests(unittest.TestCase):
             self.assertTrue(out_md.exists())
             self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
 
-            # Write failure must exit 2 without corrupting existing file.
             with patch.object(aegis_audit, "run_checks", return_value=fake_results):
                 with patch.object(aegis_audit, "atomic_write_text", side_effect=OSError("disk full")):
                     with redirect_stderr(io.StringIO()):

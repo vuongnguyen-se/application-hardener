@@ -100,18 +100,22 @@ def eval_hdr_03(raw: HeaderInput) -> tuple[str, str]:
 def eval_hdr_04(raw: HeaderInput) -> tuple[str, str]:
     headers = normalize_headers(raw)
     xfo_values = headers.get("x-frame-options", [])
-    if xfo_values:
-        if len(xfo_values) > 1:
-            return "fail", f"duplicate X-Frame-Options ({', '.join(xfo_values)})"
-        if xfo_values[0].upper() == "DENY":
-            return "pass", "X-Frame-Options: DENY"
-        return "fail", f"weak X-Frame-Options: {xfo_values[0]}"
-
+    xfo_deny = len(xfo_values) == 1 and xfo_values[0].upper() == "DENY"
     csp_values = headers.get("content-security-policy", [])
-    for val in csp_values:
-        directives = _parse_csp_directives(val)
-        if directives.get("frame-ancestors") == ["'none'"]:
-            return "pass", "CSP frame-ancestors 'none'"
+    csp_none = any(
+        _parse_csp_directives(val).get("frame-ancestors") == ["'none'"]
+        for val in csp_values
+    )
+
+    if xfo_deny:
+        return "pass", "X-Frame-Options: DENY"
+    if csp_none:
+        if xfo_values:
+            shown = ", ".join(xfo_values)
+            return "pass", f"CSP frame-ancestors 'none' (X-Frame-Options={shown} overridden by CSP)"
+        return "pass", "CSP frame-ancestors 'none'"
+    if xfo_values:
+        return "fail", f"weak X-Frame-Options ({', '.join(xfo_values)}) and no CSP frame-ancestors 'none'"
     return "fail", "missing X-Frame-Options: DENY and CSP frame-ancestors 'none'"
 
 

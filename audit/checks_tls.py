@@ -35,7 +35,7 @@ EC_CURVES: dict[str, tuple[str, int, bool]] = {
 class TlsProbeOutcome:
     """Normalized outcome of a single TLS handshake attempt."""
 
-    outcome: str  # "ok", "refused", "cert_error", "unreachable", "client_unsupported"
+    outcome: str  # "ok", "refused", "cert_error", "unreachable", "client_unsupported", "inconclusive"
     detail: str
     protocol: str = ""
     cipher: str = ""
@@ -227,21 +227,21 @@ def _classify_ssl_error(exc: ssl.SSLError, legacy_probe: bool) -> tuple[str, str
         for marker in ("no_protocols_available", "no protocols available", "no_ciphers_available", "no ciphers available")
     ):
         return "client_unsupported", reason or "client cannot offer requested legacy protocol"
+    if isinstance(exc, ssl.SSLEOFError) or "eof occurred in violation of protocol" in combined or "unexpected_eof_while_reading" in combined:
+        return "inconclusive", reason or "eof during handshake"
     if any(
         marker in combined
         for marker in (
+            "tlsv1_alert_protocol_version",
+            "tlsv1 alert protocol version",
             "protocol_version",
             "unsupported_protocol",
-            "wrong_version_number",
-            "handshake_failure",
-            "alert protocol version",
+            "version_too_low",
             "version too low",
         )
     ):
-        return "refused", reason or "handshake refused"
-    if isinstance(exc, ssl.SSLEOFError) or "eof occurred in violation of protocol" in combined:
-        return "refused", "eof during handshake"
-    return "refused", reason or type(exc).__name__
+        return "refused", reason or "protocol version alert"
+    return "inconclusive", reason or type(exc).__name__
 
 
 def default_tls_probe(
@@ -362,10 +362,14 @@ def _check_legacy(ctx: AuditContext, version_name: str) -> tuple[str, str]:
     res = _call_probe(ctx, version_name, server_hostname="localhost", verify=False, legacy_ciphers=True)
     if res.outcome == "client_unsupported":
         return "skip", f"client cannot probe {version_name}: {res.detail}"
+    if res.outcome == "inconclusive":
+        return "skip", f"cannot confirm server refused {version_name}: {res.detail}"
     if res.outcome == "unreachable":
         return "fail", f"cannot confirm: {version_name} probe unreachable ({res.detail})"
     if res.outcome == "ok":
         return "fail", f"server accepted deprecated {version_name} ({res.protocol} {res.cipher})"
+    if res.outcome != "refused":
+        return "skip", f"unexpected probe outcome for {version_name}: {res.outcome} ({res.detail})"
     return "pass", f"handshake refused: {res.detail}"
 
 

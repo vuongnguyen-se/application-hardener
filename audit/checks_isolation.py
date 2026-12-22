@@ -2,20 +2,59 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import re
+import ssl
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from aegis_audit import AuditContext, CheckRegistry
 
 HEALTH_URL = "http://app:3080/api/health"
+EXTERNAL_CONTROL_HOST = "example.com"
+HTTP_STATUS_RE = re.compile(r"(?im)^\s*HTTP/\d\.\d\s+(\d{3})\b")
+TLS_ERROR_RE = re.compile(r"(?:^|:)(CERT_|ERR_TLS|ERR_SSL|UNABLE_TO_VERIFY|DEPTH_ZERO_|SELF_SIGNED)", re.IGNORECASE)
+TIMEOUT_ERROR_RE = re.compile(r"(?:^|:)(TimeoutError|AbortError|UND_ERR_CONNECT_TIMEOUT|ETIMEDOUT)\b", re.IGNORECASE)
+BLOCKED_EGRESS_CODES = frozenset({"ENETUNREACH", "EHOSTUNREACH", "ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"})
+
 EGRESS_PROBE_JS = (
     "const local=await fetch('http://127.0.0.1:3080/api/health',{signal:AbortSignal.timeout(3000)});"
-    "if(!local.ok){console.error('local_failed:'+local.status);process.exit(3);}"
+    "const body=await local.json().catch(()=>null);"
+    "if(local.status!==200||!body||body.status!=='ok'){console.error('local_failed:'+local.status);process.exit(3);}"
     "try{await fetch('https://example.com',{signal:AbortSignal.timeout(4000)});"
     "console.error('egress_open');process.exit(0);}"
-    "catch(e){console.error((e&&e.cause&&e.cause.code)||(e&&e.name)||'blocked');process.exit(2);}"
+    "catch(e){"
+    "const code=String((e&&e.cause&&e.cause.code)||(e&&e.code)||(e&&e.name)||'unknown');"
+    "if(/^(CERT_|ERR_TLS|ERR_SSL|UNABLE_TO_VERIFY|DEPTH_ZERO_|SELF_SIGNED)/.test(code)){console.error('tls_error:'+code);process.exit(4);}"
+    "if(['ENETUNREACH','EHOSTUNREACH','ENOTFOUND','EAI_AGAIN','ECONNREFUSED'].includes(code)){console.error(code);process.exit(2);}"
+    "if(['TimeoutError','AbortError','UND_ERR_CONNECT_TIMEOUT','ETIMEDOUT'].includes(code)){console.error(code);process.exit(6);}"
+    "console.error('unknown:'+code);process.exit(5);"
+    "}"
 )
+
+
+def default_external_egress_control() -> tuple[bool, str]:
+    """Confirm the auditor environment itself can reach https://example.com."""
+    conn: http.client.HTTPSConnection | None = None
+    try:
+        conn = http.client.HTTPSConnection(
+            EXTERNAL_CONTROL_HOST,
+            port=443,
+            timeout=4.0,
+            context=ssl.create_default_context(),
+        )
+        conn.request("HEAD", "/", headers={"Connection": "close", "User-Agent": "aegis-audit/0.1.0"})
+        resp = conn.getresponse()
+        return True, f"HTTP {resp.status}"
+    except (ssl.SSLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+        return False, type(exc).__name__
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
 
 
 def _check_internal_health(ctx: AuditContext, container: str) -> tuple[str, str]:
@@ -23,7 +62,7 @@ def _check_internal_health(ctx: AuditContext, container: str) -> tuple[str, str]
     if state in ("unavailable", "timeout", "missing", "stopped"):
         return "skip", f"container {container} {state}"
 
-    res = ctx.run_docker(["exec", container, "wget", "-T3", "-qO-", HEALTH_URL])
+    res = ctx.run_docker(["exec", container, "wget", "-S", "-T3", "-qO-", HEALTH_URL])
     if res.error == "docker_missing":
         return "skip", "docker CLI unavailable"
     if res.error == "timeout":
@@ -32,13 +71,19 @@ def _check_internal_health(ctx: AuditContext, container: str) -> tuple[str, str]
         detail = (res.stderr or res.stdout).strip() or f"exit {res.returncode}"
         return "fail", f"{container} could not reach {HEALTH_URL}: {detail}"
 
+    statuses = HTTP_STATUS_RE.findall(res.stderr)
+    if not statuses:
+        return "fail", f"{container} response from {HEALTH_URL} missing HTTP status line"
+    if statuses[-1] != "200":
+        return "fail", f"{container} received HTTP {statuses[-1]} from {HEALTH_URL}, expected 200"
+
     try:
         payload = json.loads(res.stdout)
     except json.JSONDecodeError:
         return "fail", f"{container} received non-JSON health response from {HEALTH_URL}"
 
     if isinstance(payload, dict) and payload.get("status") == "ok":
-        return "pass", f"{container} reached {HEALTH_URL} (status=ok)"
+        return "pass", f"{container} reached {HEALTH_URL} (HTTP 200, status=ok)"
     return "fail", f"{container} received unexpected health payload from {HEALTH_URL}"
 
 
@@ -100,14 +145,26 @@ def check_iso_02(ctx: AuditContext) -> tuple[str, str]:
         return "skip", f"node executable unavailable in {container}; cannot prove egress isolation"
     if res.returncode == 3:
         return "skip", f"local health control failed inside {container} ({detail}); cannot prove egress isolation"
-    if res.returncode != 2:
-        return "skip", f"unexpected egress probe exit {res.returncode} ({detail or 'no output'})"
+    if res.returncode == 4 or TLS_ERROR_RE.search(detail):
+        return "fail", f"app reached TLS peer https://example.com before TLS/cert error ({detail})"
+    if res.returncode == 6 or TIMEOUT_ERROR_RE.search(detail):
+        return "skip", f"egress probe timed out ({detail}); timeout alone cannot prove network isolation"
+    if res.returncode != 2 or detail not in BLOCKED_EGRESS_CODES:
+        return "skip", f"inconclusive egress probe exit {res.returncode} ({detail or 'no output'})"
 
     if net_status == "no":
         return "fail", f"egress blocked at runtime ({detail}) but {net_detail}"
     if net_status == "unknown":
         return "skip", f"egress failed ({detail}) with local control ok, but {net_detail}"
-    return "pass", f"egress blocked ({detail}), local health ok, {net_detail}"
+
+    control_fn = ctx.external_egress_control or default_external_egress_control
+    ext_ok, ext_detail = control_fn()
+    if not ext_ok:
+        return (
+            "skip",
+            f"external control to https://{EXTERNAL_CONTROL_HOST} failed ({ext_detail}); cannot attribute app error ({detail}) to isolation",
+        )
+    return "pass", f"egress blocked ({detail}), external control ok ({ext_detail}), local health 200 ok, {net_detail}"
 
 
 def check_iso_03(ctx: AuditContext) -> tuple[str, str]:

@@ -158,11 +158,24 @@ def _find_stack_marker(body_text: str) -> str | None:
     return None
 
 
-def _ensure_baseline_health(ctx: AuditContext) -> None:
-    if ctx.http_collected:
-        return
-    ctx.http_collected = True
-    _request(ctx, "https", "GET", "/api/health", label="health", record=True)
+def _ensure_baseline_health(ctx: AuditContext) -> HttpObservation | None:
+    if not ctx.http_collected:
+        ctx.http_collected = True
+        _request(ctx, "https", "GET", "/api/health", label="health", record=True)
+    for obs in ctx.http_observations:
+        if obs.label == "health":
+            return obs
+    return None
+
+
+def _is_health_ok(obs: HttpObservation) -> bool:
+    if obs.status != 200:
+        return False
+    try:
+        payload = json.loads(obs.body_text)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(payload, dict) and payload.get("status") == "ok"
 
 
 def check_http_01(ctx: AuditContext) -> tuple[str, str]:
@@ -294,7 +307,6 @@ def check_http_06(ctx: AuditContext) -> tuple[str, str]:
     if not ctx.config.token:
         return "skip", "401 without token verified; API_TOKEN missing so 201 positive control skipped"
 
-    ctx.auth_request_sent = True
     auth_headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {ctx.config.token}",
@@ -315,6 +327,8 @@ def check_http_06(ctx: AuditContext) -> tuple[str, str]:
         return "fail", "POST /api/items with valid token returned 409 (items store capacity full)"
     if auth.observation.status != 201:
         return "fail", f"POST /api/items with valid token returned {auth.observation.status}, expected 201"
+    if auth.observation.request_id:
+        ctx.auth_request_id = auth.observation.request_id
     return "pass", "401 without token, 201 with valid bearer token"
 
 
@@ -341,12 +355,48 @@ def check_http_07(ctx: AuditContext) -> tuple[str, str]:
 
     ctype = _get_header(obs, "content-type").lower()
     if "application/json" in ctype or "payload_too_large" in obs.body_text:
-        return "pass", f"413 returned for 1.1 MiB body (upstream JSON cap signature)"
-    return "pass", f"413 returned for 1.1 MiB body (edge client_max_body_size)"
+        return "fail", "413 originated from upstream app (4 KiB JSON cap), not edge 1 MiB limit"
+
+    if not obs.request_id:
+        return "skip", "non-JSON 413 returned, but X-Request-ID missing to confirm edge origin in log"
+
+    import checks_logs
+
+    log_text, log_err = checks_logs.load_edge_log(ctx, refresh=True)
+    if log_err is not None or log_text is None:
+        return "skip", f"non-JSON 413 returned, but edge log unavailable to confirm edge origin ({log_err or 'empty'})"
+
+    matched_row: dict[str, object] | None = None
+    for line in log_text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and str(obj.get("request_id", "")).strip() == obs.request_id:
+            matched_row = obj
+            break
+
+    if matched_row is None:
+        return "skip", "non-JSON 413 returned, but matching request_id not found in edge access log"
+    if matched_row.get("status") != 413:
+        return "fail", f"edge log status mismatch for 413 request_id: got {matched_row.get('status')}"
+    upstream_time = matched_row.get("upstream_time")
+    if upstream_time not in (None, "", "-"):
+        return "fail", "edge log shows 413 was proxied upstream (upstream_time present), not rejected at edge"
+    return "pass", "413 rejected at edge (1 MiB limit; matching edge log has empty upstream_time)"
 
 
 def check_http_08(ctx: AuditContext) -> tuple[str, str]:
-    _ensure_baseline_health(ctx)
+    baseline = _ensure_baseline_health(ctx)
+    if baseline is None:
+        return "skip", "baseline /api/health probe unavailable; cannot verify rate limit safely"
+    if baseline.status == 429:
+        return "skip", "baseline /api/health already returned 429; wait for recovery and retry"
+    if not _is_health_ok(baseline):
+        return "fail", f"baseline /api/health unhealthy (status={baseline.status}, expected 200 ok)"
+
     burst = ctx.config.rate_limit_burst
     delay = ctx.config.rate_limit_delay
 
@@ -356,25 +406,34 @@ def check_http_08(ctx: AuditContext) -> tuple[str, str]:
 
     for idx in range(1, burst + 1):
         res = _request(ctx, "https", "GET", "/api/health", label=f"burst_{idx}", record=False)
-        if res.observation is None:
+        if idx == 1:
+            if res.observation is None:
+                return "skip", f"first burst request failed to connect ({res.error})"
+            if res.observation.status == 429:
+                ctx.record_http_observation(res.observation)
+                return (
+                    "skip",
+                    "first burst request already returned 429; rate-limit bucket not recovered, wait and retry",
+                )
+            if not _is_health_ok(res.observation):
+                return (
+                    "fail",
+                    f"first burst request returned {res.observation.status}, expected 200 ok",
+                )
+        elif res.observation is None:
             errors += 1
         elif res.observation.status == 429:
             count_429 += 1
             if first_429_at is None:
                 first_429_at = idx
                 ctx.record_http_observation(res.observation)
-            if idx == 1:
-                return (
-                    "skip",
-                    "first burst request already returned 429; rate-limit bucket not recovered, wait and retry",
-                )
         if idx < burst and delay > 0:
             time.sleep(delay)
 
     if count_429 > 0:
-        return "pass", f"429 observed starting at request {first_429_at} ({count_429}/{burst} throttled)"
-    if errors == burst:
-        return "fail", f"all {burst} burst requests failed to connect"
+        return "pass", f"health 200 ok control passed; 429 observed at request {first_429_at} ({count_429}/{burst} throttled)"
+    if errors == burst - 1:
+        return "fail", f"remaining {errors} burst requests failed to connect after initial 200 ok"
     return "fail", f"no 429 observed in {burst} requests (errors={errors})"
 
 

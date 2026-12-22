@@ -83,6 +83,14 @@ class ExecResult:
 
 
 @dataclass(frozen=True)
+class PortBinding:
+    container: str
+    container_port: str
+    host_ip: str
+    host_port: int
+
+
+@dataclass(frozen=True)
 class HttpObservation:
     label: str
     method: str
@@ -178,9 +186,10 @@ class AuditContext:
     tcp_probe: Callable[[str, int, float], tuple[bool, str]] | None = None
     tls_probe: Callable[..., object] | None = None
     http_requester: Callable[..., object] | None = None
+    external_egress_control: Callable[[], tuple[bool, str]] | None = None
     http_observations: list[HttpObservation] = field(default_factory=list)
     request_ids: list[str] = field(default_factory=list)
-    auth_request_sent: bool = False
+    auth_request_id: str = ""
     http_collected: bool = False
     tls_state: dict[str, object] = field(default_factory=dict)
     edge_log_text: str | None = None
@@ -239,9 +248,25 @@ class AuditContext:
             if obs.request_id and obs.request_id not in self.request_ids:
                 self.request_ids.append(obs.request_id)
 
-    def aegis_published_ports(self) -> dict[int, list[str]] | None:
-        """Map host port -> container names for known Aegis containers, or None if unavailable."""
-        mapping: dict[int, list[str]] = {}
+    def container_health(self, name: str) -> str:
+        """Return healthy|unhealthy|starting|none|unknown for a container."""
+        state, info = self.inspect_container(name)
+        if state != "running" or not isinstance(info, dict):
+            return "unknown"
+        state_obj = info.get("State")
+        if not isinstance(state_obj, dict):
+            return "unknown"
+        health_obj = state_obj.get("Health")
+        if not isinstance(health_obj, dict):
+            return "none"
+        status = health_obj.get("Status")
+        if isinstance(status, str) and status in ("healthy", "unhealthy", "starting"):
+            return status
+        return "unknown"
+
+    def aegis_port_bindings(self) -> list[PortBinding] | None:
+        """Collect all published (container, container_port, host_ip, host_port) bindings, or None."""
+        bindings_out: list[PortBinding] = []
         saw_any = False
         for name in (
             self.config.edge_container,
@@ -249,7 +274,7 @@ class AuditContext:
             self.config.bastion_container,
         ):
             state, info = self.inspect_container(name)
-            if state == "unavailable" or state == "timeout":
+            if state in ("unavailable", "timeout"):
                 continue
             saw_any = True
             if info is None or state != "running":
@@ -258,7 +283,7 @@ class AuditContext:
             ports = net_settings.get("Ports") if isinstance(net_settings, dict) else None
             if not isinstance(ports, dict):
                 continue
-            for bindings in ports.values():
+            for container_port, bindings in ports.items():
                 if not isinstance(bindings, list):
                     continue
                 for binding in bindings:
@@ -269,8 +294,26 @@ class AuditContext:
                         host_port = int(str(host_port_raw))
                     except (TypeError, ValueError):
                         continue
-                    mapping.setdefault(host_port, []).append(name)
-        return mapping if saw_any else None
+                    host_ip = str(binding.get("HostIp", "")).strip()
+                    bindings_out.append(
+                        PortBinding(
+                            container=name,
+                            container_port=str(container_port),
+                            host_ip=host_ip,
+                            host_port=host_port,
+                        )
+                    )
+        return bindings_out if saw_any else None
+
+    def aegis_published_ports(self) -> dict[int, list[str]] | None:
+        """Map host port -> container names for known Aegis containers, or None if unavailable."""
+        bindings = self.aegis_port_bindings()
+        if bindings is None:
+            return None
+        mapping: dict[int, list[str]] = {}
+        for item in bindings:
+            mapping.setdefault(item.host_port, []).append(item.container)
+        return mapping
 
 
 def _check_sort_key(check_id: str) -> tuple[int, int, str]:
@@ -597,10 +640,33 @@ def _parse_int_range(raw: str, name: str, minimum: int, maximum: int) -> int:
     return value
 
 
+def _sanitize_argparse_error(message: str) -> str:
+    """Emit only option name and expected domain, never raw argument values."""
+    opt_match = re.search(r"argument\s+(--[a-z0-9-]+)", message, re.IGNORECASE)
+    if opt_match:
+        opt = opt_match.group(1)
+        if opt == "--mode":
+            return "invalid value for --mode (expected: hardened, baseline)"
+        if "expected one argument" in message:
+            return f"option {opt} requires a value"
+        return f"invalid value for {opt}"
+    if "unrecognized arguments" in message:
+        return "unrecognized command-line argument"
+    if "the following arguments are required" in message:
+        return "missing required command-line argument"
+    return "invalid command-line arguments"
+
+
+def _paths_equal(path_a: Path, path_b: Path) -> bool:
+    norm_a = os.path.normcase(str(path_a.resolve(strict=False)))
+    norm_b = os.path.normcase(str(path_b.resolve(strict=False)))
+    return norm_a == norm_b
+
+
 class _SafeArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
-        # Raise ConfigError so exit code 2 is uniform and secret values are never dumped.
-        raise ConfigError(message)
+        # Never echo raw user inputs in argparse errors (may contain mistyped secrets).
+        raise ConfigError(_sanitize_argparse_error(message))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -677,7 +743,7 @@ def config_from_args(args: argparse.Namespace, env: dict[str, str] | None = None
     target = str(args.target).strip().lower()
     if target not in ALLOWED_TARGETS:
         raise ConfigError(
-            f"target '{target}' rejected: only loopback lab targets are allowed ({', '.join(ALLOWED_TARGETS)})"
+            f"--target rejected: only loopback lab targets are allowed ({', '.join(ALLOWED_TARGETS)})"
         )
 
     mode = args.mode
@@ -705,6 +771,8 @@ def config_from_args(args: argparse.Namespace, env: dict[str, str] | None = None
     default_stem = "before" if mode == "baseline" else "after"
     out_json = Path(args.out) if args.out else Path("reports") / f"{default_stem}.json"
     out_md = Path(args.md) if args.md else Path("reports") / f"{default_stem}.md"
+    if _paths_equal(out_json, out_md):
+        raise ConfigError("--out and --md must resolve to different file paths")
     token = args.token if args.token is not None else environ.get("API_TOKEN", "")
 
     return AuditConfig(
@@ -731,7 +799,8 @@ def main(argv: list[str] | None = None) -> int:
         config = config_from_args(args)
         registry = build_default_registry()
     except ConfigError as exc:
-        print(f"ERROR: {sanitize_evidence(str(exc))}", file=sys.stderr)
+        env_secret = os.environ.get("API_TOKEN", "")
+        print(f"ERROR: {sanitize_evidence(str(exc), env_secret)}", file=sys.stderr)
         return 2
 
     ctx = AuditContext(config=config)
