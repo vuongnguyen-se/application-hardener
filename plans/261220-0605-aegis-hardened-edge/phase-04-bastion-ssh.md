@@ -1,6 +1,6 @@
 ---
 title: "Phase 4: Bastion & SSH Hardening"
-status: in-progress
+status: in-review
 ---
 
 # Phase 4: Bastion & SSH Hardening
@@ -101,7 +101,7 @@ only way to reach the private app network.
 - [x] P4-05 Compose `bastion` block: ports 2222, networks, caps, volumes, healthcheck
 - [x] P4-06 `aegis.ps1 ssh`
 - [x] P4-07 `brute-demo.ps1` + `unban` target
-- [ ] P4-08 `docs/ssh.md`
+- [x] P4-08 `docs/ssh.md`
 
 ## Success Criteria (mechanical)
 

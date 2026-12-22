@@ -91,7 +91,7 @@ P1 (A, everyone blocked)
 | [x] | P4-05 | Compose `bastion`: 2222, networks, caps, volumes, healthcheck | 0.5h | P4-03 | Healthy, reachable on 2222 | `ssh -p 2222 ... ops@localhost` |
 | [x] | P4-06 | `aegis.ps1 ssh` | 0.25h | P4-05 | One command opens shell as `ops` | `.\aegis.ps1 ssh` -> `id -un` = `ops` |
 | [x] | P4-07 | `brute-demo.ps1` + `unban` + status prints active banaction | 0.5h | P4-04 | After 5 invalid-user attempts, banned list >= 1 | `.\aegis.ps1 brute` |
-| [ ] | P4-08 | `docs/ssh.md` | 0.25h | P4-06 | Commands real, fallback explained | review |
+| [x] | P4-08 | `docs/ssh.md` | 0.25h | P4-06 | Commands real, fallback explained | review |
 
 ### Phase 5 - Audit Harness (Dev B, 8h)
 
