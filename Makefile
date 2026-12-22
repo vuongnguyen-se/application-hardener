@@ -3,7 +3,9 @@ SHELL := /bin/sh
 COMPOSE_FILE ?= compose.yaml
 DC := docker compose -f $(COMPOSE_FILE)
 
-.PHONY: help up down ps logs restart status config reset
+PYTHON ?= python3
+
+.PHONY: help up down ps logs restart status config reset audit audit\:baseline
 
 ## help: list targets
 help:
@@ -38,6 +40,15 @@ status:
 ## config: print resolved compose configuration
 config:
 	$(DC) config
+
+## audit: run compliance audit against the hardened stack
+audit:
+	@set -a; [ ! -f .env ] || . ./.env; set +a; $(PYTHON) audit/aegis_audit.py $(AUDIT_ARGS)
+
+## audit\:baseline: placeholder for Phase 6 baseline audit orchestration
+audit\:baseline:
+	@printf '%s\n' "ERROR: audit:baseline stack orchestration is implemented in Phase 6 (compose.baseline.yaml)." >&2
+	@exit 2
 
 ## reset: also remove named volumes (destructive)
 reset:

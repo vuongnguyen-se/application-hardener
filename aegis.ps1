@@ -14,7 +14,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config')]
+    [ValidateSet('help', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'audit', 'audit:baseline')]
     [string]$Command = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -63,6 +63,69 @@ function Invoke-Compose {
     }
 }
 
+function Get-DotEnvValue {
+    param([string]$Name)
+    if (-not (Test-Path -LiteralPath $EnvFile)) {
+        return $null
+    }
+    foreach ($line in Get-Content -LiteralPath $EnvFile) {
+        if ($line -match ('^\s*' + [regex]::Escape($Name) + '\s*=\s*(.*?)\s*$')) {
+            $value = $Matches[1]
+            if (($value.StartsWith('"') -and $value.EndsWith('"')) -or ($value.StartsWith("'") -and $value.EndsWith("'"))) {
+                $value = $value.Substring(1, $value.Length - 2)
+            }
+            return $value
+        }
+    }
+    return $null
+}
+
+function Get-PythonCommand {
+    if (Get-Command python -ErrorAction SilentlyContinue) {
+        & python --version 1>$null 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            return @{ Exe = 'python'; Prefix = @() }
+        }
+    }
+    if (Get-Command py -ErrorAction SilentlyContinue) {
+        & py -3 --version 1>$null 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            return @{ Exe = 'py'; Prefix = @('-3') }
+        }
+    }
+    Fail 'Python 3 not found in PATH. Install Python 3.12+ (stdlib only, no pip packages).'
+}
+
+function Invoke-Audit {
+    param([string[]]$AuditArgs)
+    $py = Get-PythonCommand
+    $script = Join-Path $Root 'audit\aegis_audit.py'
+    $saved = @{}
+    $keys = @('API_TOKEN', 'EDGE_HTTP_PORT', 'EDGE_HTTPS_PORT', 'BASTION_SSH_PORT', 'RATE_LIMIT_BURST')
+    foreach ($key in $keys) {
+        $existing = [System.Environment]::GetEnvironmentVariable($key, 'Process')
+        $saved[$key] = $existing
+        if ([string]::IsNullOrEmpty($existing)) {
+            $fromEnv = Get-DotEnvValue $key
+            if (-not [string]::IsNullOrEmpty($fromEnv)) {
+                [System.Environment]::SetEnvironmentVariable($key, $fromEnv, 'Process')
+            }
+        }
+    }
+    $exitCode = 2
+    try {
+        $allArgs = @($py.Prefix) + @($script) + @($AuditArgs)
+        & $py.Exe @allArgs
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        foreach ($key in $keys) {
+            [System.Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process')
+        }
+    }
+    exit $exitCode
+}
+
 function Show-Help {
     @'
 Aegis - hardened web server edge (Windows entrypoint)
@@ -76,9 +139,11 @@ Commands:
   logs      Follow logs (optional service: edge | app)
   restart   Start/recreate containers without rebuilding images
   status    One-screen health summary
-  config    Print the resolved compose configuration
-  reset     down -v: also remove named volumes (destructive)
-  help      Show this help
+  config          Print the resolved compose configuration
+  audit           Run compliance audit (writes reports/after.json and reports/after.md)
+  audit:baseline  Placeholder for Phase 6 baseline audit orchestration
+  reset           down -v: also remove named volumes (destructive)
+  help            Show this help
 
 On Linux/WSL use `make <command>` instead.
 First run:  Copy-Item .env.example .env  (then fill API_TOKEN)
@@ -93,6 +158,13 @@ switch ($Command) {
         Assert-Docker
         Assert-Env
         Invoke-Compose @('config')
+    }
+    'audit' {
+        Invoke-Audit $Rest
+    }
+    'audit:baseline' {
+        Write-Host 'ERROR: audit:baseline stack orchestration is implemented in Phase 6 (compose.baseline.yaml).' -ForegroundColor Red
+        exit 2
     }
     'up' {
         Assert-Docker
