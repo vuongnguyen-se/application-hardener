@@ -1,0 +1,119 @@
+"""Unit tests for compose.baseline.yaml isolation and lab boundaries (P6-02.1, P6-02.2)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+BASELINE_COMPOSE = REPO_ROOT / "compose.baseline.yaml"
+HARDENED_COMPOSE = REPO_ROOT / "compose.yaml"
+
+
+def _parse_minimal_yaml_sections(text: str) -> dict[str, object]:
+    """Parse top-level scalar/map blocks used in compose files (stdlib only, no PyYAML)."""
+    root: dict[str, object] = {}
+    stack: list[tuple[int, object]] = [(-1, root)]
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        while len(stack) > 1 and indent <= stack[-1][0]:
+            stack.pop()
+        parent = stack[-1][1]
+        if stripped.startswith("- "):
+            item = stripped[2:].strip().strip('"').strip("'")
+            if isinstance(parent, list):
+                parent.append(item)
+            continue
+        key, _, rest = stripped.partition(":")
+        key = key.strip()
+        val = rest.strip()
+        if val == "":
+            # Peek whether next meaningful line is a list item happens lazily below.
+            container: dict[str, object] | list[str] = {}
+            if isinstance(parent, dict):
+                parent[key] = container
+            stack.append((indent, container))
+        else:
+            cleaned = val.strip('"').strip("'")
+            if isinstance(parent, dict):
+                parent[key] = cleaned
+    return root
+
+
+def _extract_service_list_items(text: str, service: str, field: str) -> list[str]:
+    in_services = False
+    in_service = False
+    in_field = False
+    field_indent = -1
+    service_indent = -1
+    items: list[str] = []
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if indent == 0:
+            in_services = stripped == "services:"
+            in_service = False
+            in_field = False
+            continue
+        if not in_services:
+            continue
+        if service_indent == -1 and indent > 0:
+            service_indent = indent
+        if indent == service_indent:
+            in_service = stripped == f"{service}:"
+            in_field = False
+            continue
+        if not in_service:
+            continue
+        if in_field and indent <= field_indent:
+            in_field = False
+        if not in_field and stripped == f"{field}:":
+            in_field = True
+            field_indent = indent
+            continue
+        if in_field and stripped.startswith("- "):
+            items.append(stripped[2:].strip().strip('"').strip("'"))
+    return items
+
+
+class BaselineComposeIsolationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.text = BASELINE_COMPOSE.read_text(encoding="utf-8")
+        self.hardened_text = HARDENED_COMPOSE.read_text(encoding="utf-8")
+        self.parsed = _parse_minimal_yaml_sections(self.text)
+
+    def test_p6_02_1_project_services_and_network_are_isolated(self) -> None:
+        self.assertEqual(self.parsed.get("name"), "aegis-baseline")
+        services = self.parsed.get("services")
+        self.assertIsInstance(services, dict)
+        self.assertEqual(set(services.keys()), {"edge-baseline", "app"})
+        self.assertNotIn("bastion", services)
+
+        networks = self.parsed.get("networks")
+        self.assertIsInstance(networks, dict)
+        self.assertEqual(set(networks.keys()), {"baseline-net"})
+        self.assertNotIn("volumes", self.parsed)
+
+        for shared_net in ("edge-net", "app-net", "mgmt-net"):
+            self.assertNotIn(shared_net, self.text)
+        self.assertNotIn("external:", self.text)
+        for shared_vol in ("edge-logs", "bastion-hostkeys", "bastion-logs"):
+            self.assertNotIn(shared_vol, self.text)
+
+        self.assertEqual(
+            _extract_service_list_items(self.text, "edge-baseline", "networks"),
+            ["baseline-net"],
+        )
+        self.assertEqual(
+            _extract_service_list_items(self.text, "app", "networks"),
+            ["baseline-net"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

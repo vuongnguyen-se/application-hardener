@@ -1,0 +1,48 @@
+# Aegis - deliberately insecure baseline stack (lab-only, loopback-only).
+# Isolated from the hardened `aegis` project: separate project name, containers,
+# and bridge network. Do NOT deploy to a public, shared, or production host.
+name: aegis-baseline
+
+services:
+  edge-baseline:
+    build:
+      context: ./edge-baseline
+    container_name: aegis-baseline-edge
+    restart: "no"
+    networks:
+      - baseline-net
+    # Stock nginx:1.27-alpine runs as root on purpose (contrast with hardened UID 101).
+    mem_limit: 128m
+    pids_limit: 64
+
+  app:
+    build:
+      context: ./app
+    container_name: aegis-baseline-app
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      API_TOKEN: "${API_TOKEN:?API_TOKEN is required - copy .env.example to .env}"
+      TRUST_PROXY: "${TRUST_PROXY:-1}"
+    networks:
+      - baseline-net
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3080/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 3s
+
+networks:
+  # Isolated bridge owned by aegis-baseline (not external, not shared with aegis).
+  baseline-net:
+    driver: bridge
