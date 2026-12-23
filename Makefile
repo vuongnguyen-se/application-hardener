@@ -8,7 +8,7 @@ gen_certs = docker run --rm -v "$(CURDIR)/pki:/pki" alpine:3.20 sh -c "apk add -
 ENV_FILE := .env
 PYTHON ?= python3
 
-.PHONY: help certs check-https-port pki-dir pki-ready prepare up down ps logs restart status config reset keys audit audit\:baseline
+.PHONY: help certs check-https-port pki-dir pki-ready prepare up down ps logs restart status config reset keys audit baseline audit\:baseline evidence
 
 ## help: list targets
 help:
@@ -79,10 +79,16 @@ keys: pki-dir
 audit:
 	@set -a; [ ! -f .env ] || . ./.env; set +a; $(PYTHON) audit/aegis_audit.py $(AUDIT_ARGS)
 
-## audit\:baseline: placeholder for Phase 6 baseline audit orchestration
-audit\:baseline:
-	@printf '%s\n' "ERROR: audit:baseline stack orchestration is implemented in Phase 6 (compose.baseline.yaml)." >&2
-	@exit 2
+## baseline: run isolated insecure baseline lab and capture reports/before.{json,md}
+baseline:
+	@$(PYTHON) audit/evidence_runner.py baseline $(EVIDENCE_ARGS)
+
+## audit\:baseline: alias for baseline
+audit\:baseline: baseline
+
+## evidence: run baseline, clean teardown, hardened audit, and generate reports/score.md
+evidence:
+	@$(PYTHON) audit/evidence_runner.py evidence $(EVIDENCE_ARGS)
 
 ## reset: also remove named volumes (destructive)
 reset:
