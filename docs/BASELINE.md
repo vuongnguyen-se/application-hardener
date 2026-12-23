@@ -115,10 +115,97 @@ a `skip` for final sign-off.
 | ISO-02 | ISO | critical | `compose.baseline.yaml` `baseline-net` (non-internal bridge) vs `compose.yaml` `app-net` (`internal: true`) | `fail`: `app` attached to non-internal `baseline-net` | `pass`: egress blocked, external control ok, internal-only network | Docker/node unavailable, local health control failed, or external control offline |
 | ISO-03 | ISO | high | `edge-baseline` + `app` on `baseline-net` vs `edge` + `app` on `app-net` | `pass`: `edge-baseline` reaches `http://app:3080/api/health` (`200 ok`) | `pass`: `edge` reaches `http://app:3080/api/health` (`200 ok`) | Container missing/stopped/unavailable or Docker timeout |
 | LOG-01 | LOG | medium | `edge-baseline/nginx.conf` plain-text `main` format vs `edge/nginx.conf` `aegis_json` | `fail`: plain-text access log fails JSON parsing | `pass`: JSON access log parses and correlates current `request_id` | Container/log unavailable or no current `request_id` captured |
-| LOG-02 | LOG | high | Neither `main` nor `aegis_json` logs `Authorization` | `skip`: plain-text log lacks JSON `request_id` to correlate auth POST (fails immediately if token ever appears) | `pass`: `API_TOKEN` absent and auth POST `request_id` correlated | Missing `API_TOKEN`, missing log, or no confirmed `201` auth POST `request_id` |
+| LOG-02 | LOG | high | Neither `main` nor `aegis_json` logs `Authorization` | `fail`: plain-text log has no JSON `request_id`, so current P5 `LOG-02` cannot confirm auth POST correlation (no token leak; confirm with Dev A if skip is preferred) | `pass`: `API_TOKEN` absent and auth POST `request_id` correlated | Missing `API_TOKEN`, missing log, or no confirmed `201` auth POST `request_id` |
 | LOG-03 | LOG | medium | `bastion` omitted in `compose.baseline.yaml` vs `bastion` fail2ban `sshd` jail | `skip`: bastion container absent in baseline (not converted to `fail`) | `pass`: fail2ban `sshd` jail active | Container missing/stopped/unavailable or Docker timeout |
 
 Baseline skips (`ISO-01`, `LOG-03`, and any unobservable `LOG-02`/`HTTP-07`) remain `skip` with an
 explicit reason and are never relabelled `fail` to inflate the score delta. Likewise, `HDR-09`,
 `TLS-03..06`, and `HTTP-05/06/09` reflect the shared application and leaf certificate rather than
 synthetic regressions.
+
+## 3. Clean-Checkout Preparation (P6-08.1)
+
+No ignored file is required in Git. From a clean checkout on a **private loopback-only lab host**:
+
+1. **Prerequisites**: Python 3.12+ (stdlib only), Docker Engine 28+ with Compose v2, and OpenSSH
+   (`ssh-keygen`). Never run this lab on a public, shared, or production host.
+2. **Environment file**: copy `.env.example` to `.env` and set a random 32+ char `API_TOKEN` for
+   the **hardened** stack only. Do **not** store `BASELINE_API_TOKEN` in `.env` — the runner
+   generates a fresh disposable token in memory for every baseline run and never writes it to disk.
+3. **Lab PKI and SSH keys**:
+   - Windows: `.\aegis.ps1 certs` then `.\aegis.ps1 keys`
+   - Linux/WSL: `make certs` then `make keys`
+   Confirm `pki/out/ca.crt`, `pki/out/edge.crt`, `pki/out/edge.key`, and `pki/out/authorized_keys`
+   are all **regular files** (not directories created by Docker).
+4. **Synthetic baseline fixture**: `edge-baseline/site/env.fixture` is tracked in Git and copied
+   to `/srv/.env` inside the image during `docker build`. Do not create a real
+   `edge-baseline/site/.env` file.
+5. **Ports**: ensure `127.0.0.1:3001` is free, and ports `8080`, `8443`, and `2222` are either
+   free or owned by the local Compose project `aegis`.
+
+## 4. Commands, Side Effects, and Exit Codes
+
+| Windows (`aegis.ps1`) | Linux/WSL (`Makefile`) | Behavior |
+| --- | --- | --- |
+| `.\aegis.ps1 baseline` | `make baseline` | Runs preflight, stops hardened `aegis` only if running and owned, builds/runs `aegis-baseline`, collects `reports/before.{json,md}`, tears baseline down in `finally`, verifies cleanup, and restores hardened **only if it was originally running**. |
+| `.\aegis.ps1 audit:baseline` | `make audit:baseline` | Alias for `baseline`. |
+| `.\aegis.ps1 evidence` | `make evidence` | Runs the baseline phase, verifies clean teardown, starts hardened `aegis` (all 3 services healthy, same public leaf), runs hardened audit, executes `audit/compare.py`, and atomically publishes all 5 reports (`before.{json,md}`, `after.{json,md}`, `score.md`) only when every gate passes. |
+| `python audit/compare.py <run_dir>` | `python3 audit/compare.py <run_dir>` | Validates `run.json` SHA-256 receipt plus both JSON reports and writes `score.md` when delta >= 40. |
+
+### Side effects
+
+- Stops and restarts the hardened `aegis` stack (in-memory items in `app` are discarded; named
+  volumes are **never** removed — `-v` is never used).
+- `HTTP-06` inserts one probe item per successful audit into the 500-item in-memory store.
+- `HTTP-08` briefly exhausts the edge rate-limit burst window (wait ~22s before repeating).
+- `compose.baseline.yaml` temporarily binds `127.0.0.1:8080`, `8443`, and `3001->3080` while the
+  baseline audit runs, then removes all containers and networks in `finally`.
+
+### Exit codes
+
+| Tool / Command | `0` | `1` | `2` |
+| --- | --- | --- | --- |
+| `audit/aegis_audit.py` | Verdict `PASS` (or `--no-fail`) | Verdict `FAIL` (expected for valid baseline) | Invalid config, unsafe target, missing CA (hardened), crash, or write error |
+| `audit/compare.py` | Valid pair and delta >= 40 (`score.md` written) | Valid pair but delta < 40 (existing `score.md` kept) | Missing/corrupt JSON, duplicate key, bad receipt, swapped mode, missing mandatory fail, critical/high skip, or I/O error |
+| `baseline` / `audit:baseline` | Valid baseline `FAIL` (all 7 mandatory IDs) + verified cleanup (+ restore if originally running) | Baseline completed without expected `FAIL` / mandatory evidence | Preflight, lock, Docker, cleanup, or restore failure |
+| `evidence` | Valid baseline + verified cleanup + hardened `PASS` (no critical/high skip) + delta >= 40 + all 5 files published | Audit, coverage, or delta gate failed (existing reports kept) | Preflight, lock, Docker, cleanup, leaf mismatch, or I/O failure |
+
+## 5. Teardown Proof and Recovery After an Interrupted Run
+
+Verify no baseline container, network, or port binding remains (`B3`):
+
+```powershell
+docker ps -a --filter "label=com.docker.compose.project=aegis-baseline" --format "{{.Names}}"
+docker network ls --filter "label=com.docker.compose.project=aegis-baseline" --format "{{.Name}}"
+docker ps -a --filter "name=aegis-baseline" --format "{{.Names}}"
+Test-NetConnection 127.0.0.1 -Port 3001 -InformationLevel Quiet
+docker compose ps
+```
+
+If a previous runner process was force-killed or Docker dropped mid-run, the next invocation
+stops in preflight when it detects leftover `aegis-baseline` resources or a stale lock file
+`reports/.aegis-evidence.lock`. Inspect ownership first — **never delete unrelated projects** —
+then remove only the lab's baseline leftovers:
+
+```powershell
+docker compose -p aegis-baseline -f compose.baseline.yaml down --remove-orphans
+# Only after verifying no runner PID is active:
+Remove-Item reports\.aegis-evidence.lock
+```
+
+## 6. Offline Verification and `README.md` Draft Block (P6-08.2)
+
+```powershell
+python -m compileall audit
+python -m unittest discover -s audit -p "test_*.py" -v
+python audit/aegis_audit.py --help
+python audit/compare.py --help
+python audit/evidence_runner.py --help
+.\aegis.ps1 help
+```
+
+> Do not populate `README.md` with hand-written numbers or links to missing reports. After an
+> accepted default-port `.\aegis.ps1 evidence` run produces `reports/after.md` and
+> `reports/score.md`, copy the generated values into `README.md` with Dev A (10–15 lines covering
+> score before/after, TLS 1.0/1.1, security headers, app port exposure, and P4 fail2ban evidence
+> only if sourced from an executed P4 report).

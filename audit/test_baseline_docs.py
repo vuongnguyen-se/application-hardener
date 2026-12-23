@@ -69,6 +69,22 @@ class BaselineInputsDocTests(unittest.TestCase):
         self.assertIn("34/34", self.text)
         self.assertIn("0b043cc", self.text)
 
+    def test_p6_08_1_runbook_covers_commands_exit_codes_and_recovery(self) -> None:
+        for marker in (
+            "## 3. Clean-Checkout Preparation",
+            "## 4. Commands, Side Effects, and Exit Codes",
+            "## 5. Teardown Proof and Recovery",
+            "## 6. Offline Verification",
+            "aegis.ps1 baseline",
+            "aegis.ps1 evidence",
+            "make baseline",
+            "make evidence",
+            "audit/compare.py",
+            ".aegis-evidence.lock",
+            "Do not populate `README.md` with hand-written numbers",
+        ):
+            self.assertIn(marker, self.text, f"missing runbook section/marker: {marker}")
+
     def test_p6_01_2_matrix_matches_p5_catalogue_and_mandatory_ids(self) -> None:
         registry = aegis_audit.build_default_registry()
         expected_checks = {chk.id: chk for chk in registry.ordered()}
