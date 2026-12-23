@@ -8,11 +8,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import http.client
 import json
 import math
 import os
 from pathlib import Path
+import socket
 import subprocess
 import tempfile
 import time
@@ -32,6 +32,7 @@ EXPECTED_APP_BINDINGS = frozenset({
     "127.0.0.1:3001->3080/tcp",
 })
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
+MAX_HEADER_BYTES = 16384
 MAX_HTTP_BYTES = 65536
 
 
@@ -128,7 +129,149 @@ def default_docker_runner(args: list[str], timeout: float) -> ExecResult:
     return ExecResult(proc.returncode, proc.stdout, proc.stderr)
 
 
-def default_http_getter(url: str, timeout: float) -> HttpProbeResponse:
+def _deadline_remaining(deadline: float, monotonic: Callable[[], float]) -> float:
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError("deadline exceeded")
+    return remaining
+
+
+class _DeadlineReader:
+    """Buffered TCP reader enforcing a single absolute monotonic deadline."""
+
+    def __init__(
+        self,
+        sock: socket.socket,
+        deadline: float,
+        monotonic: Callable[[], float],
+        initial: bytes = b"",
+    ) -> None:
+        self._sock = sock
+        self._deadline = deadline
+        self._monotonic = monotonic
+        self._buf = bytearray(initial)
+
+    def _recv_more(self, max_bytes: int = 4096) -> bytes:
+        remaining = _deadline_remaining(self._deadline, self._monotonic)
+        self._sock.settimeout(remaining)
+        chunk = self._sock.recv(max_bytes)
+        if self._monotonic() >= self._deadline:
+            raise TimeoutError("deadline exceeded")
+        return chunk
+
+    def read_headers(self) -> tuple[bytes, bytes]:
+        while True:
+            for sep in (b"\r\n\r\n", b"\n\n"):
+                idx = self._buf.find(sep)
+                if idx != -1:
+                    raw_headers = bytes(self._buf[:idx])
+                    del self._buf[: idx + len(sep)]
+                    return raw_headers, bytes(self._buf)
+            if len(self._buf) >= MAX_HEADER_BYTES:
+                raise ValueError("HeadersTooLarge")
+            chunk = self._recv_more(min(4096, MAX_HEADER_BYTES - len(self._buf)))
+            if not chunk:
+                raise ValueError("IncompleteHeaders")
+            self._buf.extend(chunk)
+
+    def read_line(self) -> bytes:
+        while True:
+            idx = self._buf.find(b"\n")
+            if idx != -1:
+                line = bytes(self._buf[: idx + 1])
+                del self._buf[: idx + 1]
+                return line.rstrip(b"\r\n")
+            if len(self._buf) >= MAX_HEADER_BYTES:
+                raise ValueError("ChunkHeaderTooLarge")
+            chunk = self._recv_more(4096)
+            if not chunk:
+                raise ValueError("IncompleteChunk")
+            self._buf.extend(chunk)
+
+    def read_exact(self, length: int, cap: int) -> bytes:
+        target = min(length, cap)
+        while len(self._buf) < target:
+            chunk = self._recv_more(min(4096, target - len(self._buf)))
+            if not chunk:
+                break
+            self._buf.extend(chunk)
+        data = bytes(self._buf[:target])
+        del self._buf[:target]
+        return data
+
+    def read_until_eof(self, cap: int) -> bytes:
+        while len(self._buf) < cap:
+            chunk = self._recv_more(min(4096, cap - len(self._buf)))
+            if not chunk:
+                break
+            self._buf.extend(chunk)
+        return bytes(self._buf[:cap])
+
+    def read_chunked(self, cap: int) -> bytes:
+        out = bytearray()
+        while True:
+            size_line = self.read_line()
+            size_token = size_line.split(b";", 1)[0].strip()
+            try:
+                size = int(size_token, 16)
+            except ValueError as exc:
+                raise ValueError("InvalidChunkSize") from exc
+            if size < 0:
+                raise ValueError("InvalidChunkSize")
+            if size == 0:
+                return bytes(out)
+            remaining_to_read = size
+            while remaining_to_read > 0:
+                need = min(4096, remaining_to_read)
+                data = self.read_exact(need, need)
+                if len(data) < need:
+                    raise ValueError("IncompleteChunk")
+                remaining_to_read -= len(data)
+                if len(out) < cap:
+                    out.extend(data[: cap - len(out)])
+            trailer = self.read_line()
+            if trailer:
+                raise ValueError("InvalidChunkTerminator")
+
+
+def _parse_http_head(raw_headers: bytes) -> tuple[int, int | None, bool]:
+    lines = raw_headers.decode("latin-1").splitlines()
+    if not lines:
+        raise ValueError("EmptyStatusLine")
+    parts = lines[0].split(" ", 2)
+    if len(parts) < 2 or parts[0] not in ("HTTP/1.0", "HTTP/1.1") or not parts[1].isdigit():
+        raise ValueError("BadStatusLine")
+    status = int(parts[1])
+    content_length: int | None = None
+    chunked = False
+    for line in lines[1:]:
+        key, sep, value = line.partition(":")
+        if not sep:
+            continue
+        name = key.strip().lower()
+        val = value.strip()
+        if name == "content-length":
+            if not val.isdigit():
+                raise ValueError("InvalidContentLength")
+            parsed_len = int(val)
+            if content_length is not None and content_length != parsed_len:
+                raise ValueError("ConflictingContentLength")
+            content_length = parsed_len
+        elif name == "transfer-encoding" and "chunked" in val.lower():
+            chunked = True
+    return status, content_length, chunked
+
+
+def default_http_getter(
+    url: str,
+    timeout: float,
+    *,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> HttpProbeResponse:
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+        return HttpProbeResponse(0, "", error="TimeoutError")
+
+    deadline = monotonic() + timeout
     parsed = urlsplit(url)
     host = parsed.hostname or "127.0.0.1"
     connect_host = "127.0.0.1" if host.lower() == "localhost" else host
@@ -136,20 +279,49 @@ def default_http_getter(url: str, timeout: float) -> HttpProbeResponse:
     path = parsed.path or "/"
     if parsed.query:
         path = f"{path}?{parsed.query}"
+    host_header = f"{host}:{port}" if parsed.port is not None else host
+    request_bytes = f"GET {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n\r\n".encode("latin-1")
 
-    conn: http.client.HTTPConnection | None = None
+    sock: socket.socket | None = None
     try:
-        conn = http.client.HTTPConnection(connect_host, port=port, timeout=timeout)
-        conn.request("GET", path, headers={"Host": host, "Connection": "close"})
-        resp = conn.getresponse()
-        body = resp.read(MAX_HTTP_BYTES).decode("utf-8", errors="replace")
-        return HttpProbeResponse(resp.status, body)
-    except (TimeoutError, ConnectionRefusedError, OSError, http.client.HTTPException) as exc:
+        remaining = _deadline_remaining(deadline, monotonic)
+        sock = socket.create_connection((connect_host, port), timeout=remaining)
+        view = memoryview(request_bytes)
+        sent = 0
+        while sent < len(request_bytes):
+            remaining = _deadline_remaining(deadline, monotonic)
+            sock.settimeout(remaining)
+            written = sock.send(view[sent:])
+            if written <= 0:
+                raise ConnectionError("socket send returned 0")
+            sent += written
+            if monotonic() >= deadline:
+                raise TimeoutError("deadline exceeded")
+
+        reader = _DeadlineReader(sock, deadline, monotonic)
+        raw_headers, _ = reader.read_headers()
+        status, content_length, chunked = _parse_http_head(raw_headers)
+        if status in (204, 304) or 100 <= status < 200:
+            body_bytes = b""
+        elif chunked:
+            body_bytes = reader.read_chunked(MAX_HTTP_BYTES)
+        elif content_length is not None:
+            body_bytes = reader.read_exact(content_length, MAX_HTTP_BYTES)
+            if content_length <= MAX_HTTP_BYTES and len(body_bytes) < content_length:
+                raise ValueError("IncompleteBody")
+        else:
+            body_bytes = reader.read_until_eof(MAX_HTTP_BYTES)
+        if monotonic() >= deadline:
+            raise TimeoutError("deadline exceeded")
+        return HttpProbeResponse(status, body_bytes.decode("utf-8", errors="replace"))
+    except ValueError as exc:
+        return HttpProbeResponse(0, "", error=str(exc) or "InvalidResponse")
+    except (TimeoutError, ConnectionRefusedError, OSError) as exc:
         return HttpProbeResponse(0, "", error=type(exc).__name__)
     finally:
-        if conn is not None:
+        if sock is not None:
             try:
-                conn.close()
+                sock.close()
             except OSError:
                 pass
 

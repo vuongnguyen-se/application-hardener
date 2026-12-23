@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import socket
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from urllib.parse import urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AUDIT_DIR = REPO_ROOT / "audit"
@@ -569,6 +573,220 @@ class BaselineHealthTests(unittest.TestCase):
             },
         }
         self.assertEqual(bh.validate_baseline_services(cfg, services), (True, "ok", False))
+
+
+class _RawHttpTestServer:
+    """Minimal loopback TCP server for deterministic slow-header and trickle-body tests."""
+
+    def __init__(self, handler):
+        self._handler = handler
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(8)
+        self._sock.settimeout(0.1)
+        self.port = self._sock.getsockname()[1]
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._accept_thread = threading.Thread(target=self._serve, daemon=True)
+
+    def __enter__(self) -> "_RawHttpTestServer":
+        self._accept_thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self._stop.set()
+        self._accept_thread.join(timeout=2.0)
+        self._sock.close()
+        for thread in self._threads:
+            thread.join(timeout=2.0)
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            thread = threading.Thread(target=self._handle_conn, args=(conn,), daemon=True)
+            self._threads.append(thread)
+            thread.start()
+
+    def _handle_conn(self, conn: socket.socket) -> None:
+        try:
+            conn.settimeout(1.0)
+            req = bytearray()
+            while b"\r\n\r\n" not in req and len(req) < 8192:
+                chunk = conn.recv(1024)
+                if not chunk:
+                    return
+                req.extend(chunk)
+            first_line = req.split(b"\r\n", 1)[0].decode("latin-1")
+            parts = first_line.split(" ")
+            path = parts[1] if len(parts) >= 2 else "/"
+            self._handler(conn, path, self._stop)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
+def _send_trickle(conn: socket.socket, data: bytes, delay: float, stop: threading.Event) -> None:
+    for idx in range(len(data)):
+        if stop.is_set():
+            return
+        conn.sendall(data[idx : idx + 1])
+        time.sleep(delay)
+
+
+def _rewrite_loopback_getter(target_port: int):
+    def getter(url: str, timeout: float) -> bh.HttpProbeResponse:
+        parsed = urlsplit(url)
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        return bh.default_http_getter(f"http://127.0.0.1:{target_port}{path}", timeout)
+
+    return getter
+
+
+class RealSocketDeadlineTests(unittest.TestCase):
+    def _containers(self) -> list[dict[str, object]]:
+        return [
+            _make_container("b1", "aegis-baseline-edge", "aegis-baseline", "edge-baseline"),
+            _make_container("b2", "aegis-baseline-app", "aegis-baseline", "app"),
+        ]
+
+    def test_default_http_getter_reads_standard_framings(self) -> None:
+        def handler(conn: socket.socket, path: str, stop: threading.Event) -> None:
+            if path == "/cl":
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nBASELINE")
+            elif path == "/chunked":
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                    b"4\r\nBASE\r\n4\r\nLINE\r\n0\r\n\r\n"
+                )
+            elif path == "/eof":
+                conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nBASELINE")
+            elif path == "/truncated":
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nBASE")
+            elif path == "/204":
+                conn.sendall(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+
+        with _RawHttpTestServer(handler) as srv:
+            getter = _rewrite_loopback_getter(srv.port)
+            for path in ("/cl", "/chunked", "/eof"):
+                resp = getter(f"http://127.0.0.1:8080{path}", 2.0)
+                self.assertEqual(resp, bh.HttpProbeResponse(200, "BASELINE"), path)
+            trunc = getter("http://127.0.0.1:8080/truncated", 2.0)
+            self.assertEqual(trunc.error, "IncompleteBody")
+            empty = getter("http://127.0.0.1:8080/204", 2.0)
+            self.assertEqual(empty, bh.HttpProbeResponse(204, ""))
+
+    def test_r1_real_socket_positive_readiness(self) -> None:
+        def handler(conn: socket.socket, path: str, stop: threading.Event) -> None:
+            if path == "/api/health":
+                body = b'{"status":"ok"}'
+                conn.sendall(
+                    f"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                    f"{len(body):x}\r\n".encode("ascii")
+                    + body
+                    + b"\r\n0\r\n\r\n"
+                )
+            else:
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nBASELINE")
+
+        with _RawHttpTestServer(handler) as srv:
+            cleaned = []
+            res = bh.wait_for_baseline_ready(
+                bh.BaselineHealthConfig(timeout_seconds=2.0, poll_interval_seconds=0.5),
+                docker_runner=_fake_docker(self._containers()),
+                http_getter=_rewrite_loopback_getter(srv.port),
+                on_cleanup=lambda: cleaned.append(True),
+            )
+        self.assertTrue(res.ready)
+        self.assertFalse(res.cleanup_called)
+        self.assertEqual(cleaned, [])
+
+    def test_r1_real_socket_slow_headers_and_trickle_bodies_stop_at_deadline(self) -> None:
+        cases = [
+            ("root_slow_headers", "root_slow_headers", "baseline marker probe", False),
+            ("root_trickle_body", "root_trickle_body", "baseline marker probe", False),
+            ("health_slow_headers", "health_slow_headers", "app health probe", True),
+            ("health_trickle_cl", "health_trickle_cl", "app health probe", True),
+            ("health_trickle_chunked", "health_trickle_chunked", "app health probe", True),
+            ("shared_budget_root_plus_health", "shared_budget", "app health probe", True),
+        ]
+        for label, mode, expected_probe, expect_health_called in cases:
+            with self.subTest(label=label):
+                health_called = threading.Event()
+
+                def handler(conn: socket.socket, path: str, stop: threading.Event, mode: str = mode, hc: threading.Event = health_called) -> None:
+                    if path == "/":
+                        if mode == "root_slow_headers":
+                            conn.sendall(b"HTTP/1.1 200 OK\r\n")
+                            _send_trickle(conn, b"X-Slow: 1234567890\r\nContent-Length: 8\r\n\r\nBASELINE", 0.08, stop)
+                        elif mode == "root_trickle_body":
+                            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n")
+                            _send_trickle(conn, b"BASELINE", 0.08, stop)
+                        elif mode == "shared_budget":
+                            time.sleep(0.10)
+                            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nBASELINE")
+                        else:
+                            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nBASELINE")
+                    elif path == "/api/health":
+                        hc.set()
+                        if mode == "health_slow_headers":
+                            conn.sendall(b"HTTP/1.1 200 OK\r\n")
+                            _send_trickle(conn, b"X-Slow: 1234567890\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}", 0.08, stop)
+                        elif mode == "health_trickle_cl":
+                            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n")
+                            _send_trickle(conn, b'{"status":"ok"}', 0.08, stop)
+                        elif mode in ("health_trickle_chunked", "shared_budget"):
+                            conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+                            for byte in b'{"status":"ok"}':
+                                if stop.is_set():
+                                    return
+                                conn.sendall(b"1\r\n" + bytes([byte]) + b"\r\n")
+                                time.sleep(0.08)
+                            conn.sendall(b"0\r\n\r\n")
+
+                budget = 0.25
+                with _RawHttpTestServer(handler) as srv, tempfile.TemporaryDirectory() as tmp:
+                    snap_path = Path(tmp) / "status.json"
+                    cleanup_times: list[float] = []
+                    start = time.monotonic()
+
+                    def cleanup() -> None:
+                        cleanup_times.append(time.monotonic() - start)
+                        self.assertTrue(snap_path.is_file(), "snapshot must exist before cleanup")
+                        saved = json.loads(snap_path.read_text(encoding="utf-8"))
+                        self.assertFalse(saved["ready"])
+                        self.assertIn(expected_probe, saved["reason"])
+
+                    res = bh.wait_for_baseline_ready(
+                        bh.BaselineHealthConfig(timeout_seconds=budget, poll_interval_seconds=0.1),
+                        docker_runner=_fake_docker(self._containers()),
+                        http_getter=_rewrite_loopback_getter(srv.port),
+                        on_cleanup=cleanup,
+                        snapshot_path=snap_path,
+                    )
+
+                self.assertFalse(res.ready)
+                self.assertIn("timeout after 0.25s:", res.reason)
+                self.assertIn(expected_probe, res.reason)
+                self.assertTrue(res.cleanup_called)
+                self.assertEqual(len(cleanup_times), 1)
+                self.assertLess(
+                    cleanup_times[0],
+                    0.45,
+                    f"{label}: cleanup fired too late at {cleanup_times[0]:.3f}s (budget {budget}s)",
+                )
+                self.assertEqual(health_called.is_set(), expect_health_called)
 
 
 if __name__ == "__main__":
