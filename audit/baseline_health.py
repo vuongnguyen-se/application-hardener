@@ -188,24 +188,25 @@ class _DeadlineReader:
                 raise ValueError("IncompleteChunk")
             self._buf.extend(chunk)
 
-    def read_exact(self, length: int, cap: int) -> bytes:
-        target = min(length, cap)
-        while len(self._buf) < target:
-            chunk = self._recv_more(min(4096, target - len(self._buf)))
+    def read_exact(self, length: int) -> bytes:
+        while len(self._buf) < length:
+            chunk = self._recv_more(min(4096, length - len(self._buf)))
             if not chunk:
                 break
             self._buf.extend(chunk)
-        data = bytes(self._buf[:target])
-        del self._buf[:target]
+        data = bytes(self._buf[:length])
+        del self._buf[:length]
         return data
 
     def read_until_eof(self, cap: int) -> bytes:
-        while len(self._buf) < cap:
-            chunk = self._recv_more(min(4096, cap - len(self._buf)))
+        while len(self._buf) <= cap:
+            chunk = self._recv_more(min(4096, cap + 1 - len(self._buf)))
             if not chunk:
                 break
             self._buf.extend(chunk)
-        return bytes(self._buf[:cap])
+        if len(self._buf) > cap:
+            raise ValueError("BodyTooLarge")
+        return bytes(self._buf)
 
     def read_chunked(self, cap: int) -> bytes:
         out = bytearray()
@@ -219,18 +220,26 @@ class _DeadlineReader:
             if size < 0:
                 raise ValueError("InvalidChunkSize")
             if size == 0:
-                return bytes(out)
+                trailer_bytes = 0
+                while True:
+                    trailer_line = self.read_line()
+                    if not trailer_line:
+                        return bytes(out)
+                    trailer_bytes += len(trailer_line) + 2
+                    if trailer_bytes > MAX_HEADER_BYTES:
+                        raise ValueError("TrailersTooLarge")
+            if len(out) + size > cap:
+                raise ValueError("BodyTooLarge")
             remaining_to_read = size
             while remaining_to_read > 0:
                 need = min(4096, remaining_to_read)
-                data = self.read_exact(need, need)
+                data = self.read_exact(need)
                 if len(data) < need:
                     raise ValueError("IncompleteChunk")
                 remaining_to_read -= len(data)
-                if len(out) < cap:
-                    out.extend(data[: cap - len(out)])
-            trailer = self.read_line()
-            if trailer:
+                out.extend(data)
+            terminator = self.read_line()
+            if terminator:
                 raise ValueError("InvalidChunkTerminator")
 
 
@@ -306,8 +315,10 @@ def default_http_getter(
         elif chunked:
             body_bytes = reader.read_chunked(MAX_HTTP_BYTES)
         elif content_length is not None:
-            body_bytes = reader.read_exact(content_length, MAX_HTTP_BYTES)
-            if content_length <= MAX_HTTP_BYTES and len(body_bytes) < content_length:
+            if content_length > MAX_HTTP_BYTES:
+                raise ValueError("BodyTooLarge")
+            body_bytes = reader.read_exact(content_length)
+            if len(body_bytes) < content_length:
                 raise ValueError("IncompleteBody")
         else:
             body_bytes = reader.read_until_eof(MAX_HTTP_BYTES)

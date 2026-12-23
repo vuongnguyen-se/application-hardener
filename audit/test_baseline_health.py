@@ -788,6 +788,141 @@ class RealSocketDeadlineTests(unittest.TestCase):
                 )
                 self.assertEqual(health_called.is_set(), expect_health_called)
 
+    def test_r6_rejects_incomplete_or_oversized_health_responses(self) -> None:
+        ok_json = b'{"status":"ok"}'
+        eof_overflow = ok_json + (b" " * (bh.MAX_HTTP_BYTES - len(ok_json))) + b"invalid"
+        cases = [
+            ("cl_exact_15", b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n" + ok_json, True, ""),
+            ("cl_16_sent_15", b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n" + ok_json, False, "IncompleteBody"),
+            ("cl_65537_sent_15", b"HTTP/1.1 200 OK\r\nContent-Length: 65537\r\nConnection: close\r\n\r\n" + ok_json, False, "BodyTooLarge"),
+            ("eof_65536_plus_invalid", b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + eof_overflow, False, "BodyTooLarge"),
+            ("chunked_missing_final_blank_line", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nf\r\n" + ok_json + b"\r\n0\r\n", False, "IncompleteChunk"),
+            ("chunked_valid_trailer", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nf\r\n" + ok_json + b"\r\n0\r\nX-Footer: 1\r\n\r\n", True, ""),
+            ("chunked_trailer_missing_blank_line", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nf\r\n" + ok_json + b"\r\n0\r\nX-Footer: 1\r\n", False, "IncompleteChunk"),
+            (
+                "chunked_trailer_too_large",
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nf\r\n"
+                + ok_json
+                + b"\r\n0\r\nX-Big: "
+                + (b"a" * bh.MAX_HEADER_BYTES)
+                + b"\r\n\r\n",
+                False,
+                "TrailersTooLarge",
+            ),
+        ]
+        for label, health_raw, expect_ready, expected_err in cases:
+            with self.subTest(label=label):
+                def handler(conn: socket.socket, path: str, stop: threading.Event, raw: bytes = health_raw) -> None:
+                    if path == "/":
+                        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nBASELINE")
+                    elif path == "/api/health":
+                        conn.sendall(raw)
+
+                with _RawHttpTestServer(handler) as srv, tempfile.TemporaryDirectory() as tmp:
+                    snap_path = Path(tmp) / "status.json"
+                    cleaned = []
+
+                    def cleanup() -> None:
+                        self.assertTrue(snap_path.is_file(), "snapshot must exist before cleanup")
+                        saved = json.loads(snap_path.read_text(encoding="utf-8"))
+                        self.assertFalse(saved["ready"])
+                        cleaned.append(saved["reason"])
+
+                    res = bh.wait_for_baseline_ready(
+                        bh.BaselineHealthConfig(timeout_seconds=0.25, poll_interval_seconds=0.1),
+                        docker_runner=_fake_docker(self._containers()),
+                        http_getter=_rewrite_loopback_getter(srv.port),
+                        on_cleanup=cleanup,
+                        snapshot_path=snap_path,
+                    )
+
+                self.assertEqual(res.ready, expect_ready, f"{label}: {res.reason}")
+                if expect_ready:
+                    self.assertFalse(res.cleanup_called)
+                    self.assertEqual(cleaned, [])
+                else:
+                    self.assertIn(expected_err, res.reason)
+                    self.assertTrue(res.cleanup_called)
+                    self.assertEqual(len(cleaned), 1)
+                    self.assertIn(expected_err, cleaned[0])
+
+    def test_r6_body_size_boundaries_across_all_framings(self) -> None:
+        sizes = (bh.MAX_HTTP_BYTES - 1, bh.MAX_HTTP_BYTES, bh.MAX_HTTP_BYTES + 1)
+        for framing in ("content-length", "eof", "chunked"):
+            for size in sizes:
+                with self.subTest(framing=framing, size=size):
+                    payload = b"x" * size
+                    if framing == "content-length":
+                        raw = (
+                            f"HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n".encode("ascii")
+                            + payload
+                        )
+                    elif framing == "eof":
+                        raw = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + payload
+                    else:
+                        first = size // 2
+                        second = size - first
+                        raw = (
+                            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                            + f"{first:x}\r\n".encode("ascii")
+                            + payload[:first]
+                            + b"\r\n"
+                            + f"{second:x}\r\n".encode("ascii")
+                            + payload[first:]
+                            + b"\r\n0\r\n\r\n"
+                        )
+
+                    def handler(conn: socket.socket, path: str, stop: threading.Event, body: bytes = raw) -> None:
+                        conn.sendall(body)
+
+                    with _RawHttpTestServer(handler) as srv:
+                        resp = _rewrite_loopback_getter(srv.port)("http://127.0.0.1:8080/", 2.0)
+
+                    if size <= bh.MAX_HTTP_BYTES:
+                        self.assertIsNone(resp.error)
+                        self.assertEqual(resp.status, 200)
+                        self.assertEqual(len(resp.body_text), size)
+                    else:
+                        self.assertEqual(resp.status, 0)
+                        self.assertEqual(resp.body_text, "")
+                        self.assertEqual(resp.error, "BodyTooLarge")
+
+    def test_r6_slow_chunked_trailer_stops_at_deadline(self) -> None:
+        def handler(conn: socket.socket, path: str, stop: threading.Event) -> None:
+            if path == "/":
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nBASELINE")
+            elif path == "/api/health":
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                    b'f\r\n{"status":"ok"}\r\n0\r\n'
+                )
+                _send_trickle(conn, b"X-Slow-Trailer: 1234567890\r\n\r\n", 0.08, stop)
+
+        with _RawHttpTestServer(handler) as srv, tempfile.TemporaryDirectory() as tmp:
+            snap_path = Path(tmp) / "status.json"
+            start = time.monotonic()
+            cleanup_times: list[float] = []
+
+            def cleanup() -> None:
+                cleanup_times.append(time.monotonic() - start)
+                saved = json.loads(snap_path.read_text(encoding="utf-8"))
+                self.assertFalse(saved["ready"])
+                self.assertIn("TimeoutError", saved["reason"])
+
+            res = bh.wait_for_baseline_ready(
+                bh.BaselineHealthConfig(timeout_seconds=0.25, poll_interval_seconds=0.1),
+                docker_runner=_fake_docker(self._containers()),
+                http_getter=_rewrite_loopback_getter(srv.port),
+                on_cleanup=cleanup,
+                snapshot_path=snap_path,
+            )
+
+        self.assertFalse(res.ready)
+        self.assertIn("TimeoutError", res.reason)
+        self.assertTrue(res.cleanup_called)
+        self.assertEqual(len(cleanup_times), 1)
+        self.assertLess(cleanup_times[0], 0.45)
+
 
 if __name__ == "__main__":
     unittest.main()
