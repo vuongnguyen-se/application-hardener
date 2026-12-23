@@ -6,8 +6,9 @@ DC := docker compose -f $(COMPOSE_FILE)
 gen_certs = docker run --rm -v "$(CURDIR)/pki:/pki" alpine:3.20 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh $(1)"
 
 ENV_FILE := .env
+PYTHON ?= python3
 
-.PHONY: help certs check-https-port pki-dir pki-ready prepare up down ps logs restart status config reset keys
+.PHONY: help certs check-https-port pki-dir pki-ready prepare up down ps logs restart status config reset keys audit audit\:baseline
 
 ## help: list targets
 help:
@@ -73,6 +74,15 @@ config:
 ## keys: generate or validate the lab SSH keypair + authorized_keys in pki/out (kept if valid)
 keys: pki-dir
 	@sh pki/ensure-keys.sh
+
+## audit: run compliance audit against the hardened stack
+audit:
+	@set -a; [ ! -f .env ] || . ./.env; set +a; $(PYTHON) audit/aegis_audit.py $(AUDIT_ARGS)
+
+## audit\:baseline: placeholder for Phase 6 baseline audit orchestration
+audit\:baseline:
+	@printf '%s\n' "ERROR: audit:baseline stack orchestration is implemented in Phase 6 (compose.baseline.yaml)." >&2
+	@exit 2
 
 ## reset: also remove named volumes (destructive)
 reset:
