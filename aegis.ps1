@@ -14,7 +14,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'certs', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config')]
+    [ValidateSet('help', 'certs', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'keys', 'ssh', 'brute', 'unban')]
     [string]$Command = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -68,6 +68,89 @@ function Invoke-Compose {
     }
 }
 
+function Invoke-Keys {
+    $pkiDir = Join-Path $Root 'pki/out'
+    $keyFile = Join-Path $pkiDir 'id_ed25519'
+    $pubFile = $keyFile + '.pub'
+    $authFile = Join-Path $pkiDir 'authorized_keys'
+
+    if (-not (Get-Command ssh-keygen -ErrorAction SilentlyContinue)) {
+        Fail 'ssh-keygen not found. Install the Windows OpenSSH Client (Settings > Optional features).'
+    }
+    if (-not (Test-Path -LiteralPath $pkiDir)) {
+        New-Item -ItemType Directory -Path $pkiDir | Out-Null
+    }
+    # Docker creates a directory at a missing bind-mount source; never write into it.
+    if (Test-Path -LiteralPath $authFile -PathType Container) {
+        Fail "pki/out/authorized_keys is a directory (Docker creates one when the file is missing at start). Remove it, then rerun: Remove-Item -Recurse pki\out\authorized_keys"
+    }
+
+    # The private key is the lab identity: it is never deleted or replaced here.
+    $hasKey = Test-Path -LiteralPath $keyFile -PathType Leaf
+    $hasPub = Test-Path -LiteralPath $pubFile -PathType Leaf
+    $ErrorActionPreference = 'Continue'
+    if (-not $hasKey -and -not $hasPub) {
+        Write-Step 'Generating lab SSH key (ed25519, no passphrase) in pki/out'
+        # PS 5.1 drops an empty native argument; '""' passes an empty passphrase.
+        & ssh-keygen -q -t ed25519 -N '""' -C 'aegis-lab' -f $keyFile
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $pubFile)) {
+            Fail 'ssh-keygen failed.'
+        }
+    }
+    elseif ($hasKey -and -not $hasPub) {
+        Write-Step 'Public key missing: recovering it from the existing private key'
+        $derived = @(& ssh-keygen -y -f $keyFile)
+        if ($LASTEXITCODE -ne 0 -or $derived.Count -eq 0) {
+            Fail 'Could not derive the public key from pki/out/id_ed25519 (unreadable or not an SSH key). Nothing was changed.'
+        }
+        # Recent OpenSSH prints the key's own comment; add one only if it is absent.
+        $line = "$($derived[0])".Trim()
+        if (($line -split ' ').Count -lt 3) { $line += ' aegis-lab' }
+        [System.IO.File]::WriteAllText($pubFile, $line + "`n", (New-Object System.Text.UTF8Encoding($false)))
+    }
+    elseif (-not $hasKey -and $hasPub) {
+        Fail 'pki/out/id_ed25519.pub exists but the private key is missing, so nobody can log in with it. Restore id_ed25519 from backup, or delete id_ed25519.pub to create a new lab key.'
+    }
+
+    # Validate before touching authorized_keys: one ed25519 key that belongs to the private key.
+    $pub = (Get-Content -LiteralPath $pubFile -Raw).Trim()
+    # Key material is case-sensitive: -c* operators throughout (PowerShell's
+    # default -match/-ne ignore case, so a case-only typo would pass).
+    if ($pub -cnotmatch '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( \S.*)?$') {
+        Fail 'pki/out/id_ed25519.pub is not a single ssh-ed25519 public key. Nothing was changed.'
+    }
+    # Capture all output first: Select-Object -First in the pipeline would stop
+    # ssh-keygen early and leave a non-zero exit code under PS 5.1.
+    $derivedOut = @(& ssh-keygen -y -f $keyFile)
+    $derivedExit = $LASTEXITCODE
+    $derivedKey = $null
+    if ($derivedOut.Count -gt 0) { $derivedKey = ("$($derivedOut[0])".Trim() -split ' ')[1] }
+    if ($derivedExit -ne 0 -or $derivedKey -cne ($pub -split ' ')[1]) {
+        Fail 'pki/out/id_ed25519.pub does not match pki/out/id_ed25519. Nothing was changed.'
+    }
+
+    # LF endings, no BOM: sshd inside the Linux container rejects CRLF key lines.
+    # Written via a temp file, and only when the content changes.
+    $content = $pub + "`n"
+    $current = $null
+    if (Test-Path -LiteralPath $authFile -PathType Leaf) {
+        $current = [System.IO.File]::ReadAllText($authFile)
+    }
+    if ($current -cne $content) {
+        $tmp = $authFile + '.tmp'
+        [System.IO.File]::WriteAllText($tmp, $content, (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $tmp -Destination $authFile -Force
+        Write-Step 'authorized_keys written from id_ed25519.pub'
+    }
+    else {
+        Write-Step 'Lab SSH key and authorized_keys already valid (kept)'
+    }
+
+    Write-Host 'Lab key only: never reuse it outside this lab or copy it to a server.' -ForegroundColor Yellow
+    Write-Host ("private key     : {0}" -f $keyFile)
+    Write-Host ("authorized_keys : {0}" -f $authFile)
+}
+
 function Get-EnvValue {
     param([string]$Name, [string]$Default)
     if (Test-Path -LiteralPath $EnvFile) {
@@ -78,6 +161,46 @@ function Get-EnvValue {
         }
     }
     return $Default
+}
+
+function Assert-Bastion {
+    $state = & docker inspect -f '{{.State.Running}}' aegis-bastion 2>$null
+    if ($LASTEXITCODE -ne 0 -or "$state" -ne 'true') {
+        Fail 'aegis-bastion is not running. Run: .\aegis.ps1 up'
+    }
+}
+
+function Invoke-Ssh {
+    param([string[]]$RemoteCommand)
+    $keyFile = Join-Path $Root 'pki/out/id_ed25519'
+    if (-not (Test-Path -LiteralPath $keyFile)) {
+        Fail 'Lab SSH key missing. Run: .\aegis.ps1 keys'
+    }
+    $port = Get-EnvValue 'BASTION_SSH_PORT' '2222'
+    # A lab-only known_hosts, so the user's ~/.ssh/known_hosts is never touched.
+    $knownHosts = Join-Path $Root 'pki/out/known_hosts'
+    $sshArgs = @('-i', $keyFile, '-p', $port,
+        '-o', 'IdentitiesOnly=yes',
+        '-o', 'StrictHostKeyChecking=accept-new',
+        '-o', "UserKnownHostsFile=$knownHosts",
+        'ops@127.0.0.1') + $RemoteCommand
+    # ssh prints warnings on stderr; under 'Stop' PS 5.1 aborts on them when redirected.
+    $ErrorActionPreference = 'Continue'
+    & ssh @sshArgs
+    exit $LASTEXITCODE
+}
+
+function Show-BastionStatus {
+    $running = & docker inspect -f '{{.State.Running}}' aegis-bastion 2>$null
+    if ($LASTEXITCODE -ne 0 -or "$running" -ne 'true') {
+        return
+    }
+    $action = & docker exec aegis-bastion cat /var/lib/fail2ban/banaction 2>$null
+    $banned = & docker exec aegis-bastion fail2ban-client status sshd 2>$null |
+        Select-String 'Currently banned' | ForEach-Object { ($_ -split ':')[1].Trim() }
+    Write-Step 'Bastion'
+    Write-Host ("fail2ban banaction : {0}" -f $action)
+    Write-Host ("currently banned   : {0}" -f $banned)
 }
 
 # HTTPS is fixed at 8443 (port contract): the HTTP redirect targets 8443, so
@@ -113,6 +236,15 @@ function Invoke-Certs {
     }
 }
 
+# Shared by up and restart (mirrors `make prepare`): HTTPS port contract, then
+# PKI, then SSH key files. Invoke-Keys is a no-op when the files are valid;
+# without authorized_keys, Docker would bind-mount a directory in its place.
+function Invoke-Prerequisites {
+    Assert-HttpsPort
+    Assert-Pki
+    Invoke-Keys
+}
+
 function Show-Help {
     @'
 Aegis - hardened web server edge (Windows entrypoint)
@@ -124,10 +256,14 @@ Commands:
   up        Build and start the stack in the background
   down      Stop and remove containers and networks (volumes kept)
   ps        Show container status
-  logs      Follow logs (optional service: edge | app)
+  logs      Follow logs (optional service: edge | app | bastion)
   restart   Start/recreate containers without rebuilding images
   status    One-screen health summary
   config    Print the resolved compose configuration
+  keys      Generate or check the lab SSH keypair + authorized_keys in pki/out (kept if valid)
+  ssh       Open a shell on the bastion as ops (or run: ssh <command>)
+  brute     Brute-force demo: 5 bad logins, then show the fail2ban ban
+  unban     Lift bans: unban <ip> | unban (all)
   reset     down -v: also remove named volumes (destructive)
   help      Show this help
 
@@ -139,6 +275,31 @@ First run:  Copy-Item .env.example .env  (then fill API_TOKEN)
 switch ($Command) {
     'help' {
         Show-Help
+    }
+    'keys' {
+        Invoke-Keys
+    }
+    'ssh' {
+        Invoke-Ssh $Rest
+    }
+    'brute' {
+        Assert-Docker
+        Assert-Bastion
+        & (Join-Path $Root 'scripts/brute-demo.ps1') -Port (Get-EnvValue 'BASTION_SSH_PORT' '2222')
+    }
+    'unban' {
+        Assert-Docker
+        Assert-Bastion
+        if ($Rest.Count -gt 0) {
+            & docker exec aegis-bastion fail2ban-client set sshd unbanip $Rest[0]
+        }
+        else {
+            & docker exec aegis-bastion fail2ban-client unban --all
+        }
+        if ($LASTEXITCODE -ne 0) {
+            Fail 'unban failed.'
+        }
+        Show-BastionStatus
     }
     'config' {
         Assert-Docker
@@ -152,8 +313,7 @@ switch ($Command) {
     'up' {
         Assert-Docker
         Assert-Env
-        Assert-HttpsPort
-        Assert-Pki
+        Invoke-Prerequisites
         Write-Step 'Starting Aegis (build + detach)'
         Invoke-Compose @('up', '-d', '--build')
         Invoke-Compose @('ps')
@@ -180,6 +340,8 @@ switch ($Command) {
     'restart' {
         Assert-Docker
         Assert-Env
+        Invoke-Prerequisites
+        # No --build: restart reuses the existing images.
         Invoke-Compose @('up', '-d')
         Invoke-Compose @('ps')
     }
@@ -190,6 +352,7 @@ switch ($Command) {
         if ($LASTEXITCODE -ne 0) {
             Fail 'docker ps failed.'
         }
+        Show-BastionStatus
     }
     'reset' {
         Assert-Docker

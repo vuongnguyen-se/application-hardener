@@ -84,14 +84,14 @@ P1 (A, everyone blocked)
 
 | Done | ID | Task | Est | Deps | Done when | Verify |
 |------|----|------|-----|------|-----------|--------|
-| [ ] | P4-01 | `keys` target: ed25519 lab keypair + `authorized_keys` | 0.5h | P1-05 | Key generated once, LF endings | `Get-Content pki/out/authorized_keys` |
-| [ ] | P4-02 | `sshd_config`: key-only, no root, `AllowUsers ops`, modern crypto | 1h | P4-01 | Effective config correct | `docker exec aegis-bastion sshd -T` |
-| [ ] | P4-03 | `entrypoint.sh`: host key persistence, syslogd, tail, fail2ban, sshd | 1.25h | P4-02 | Logs reach stdout and `/var/log/auth.log` | `docker compose logs bastion` |
-| [ ] | P4-04 | `jail.local` + `aegis-log` fallback action | 0.75h | P4-03 | Jail active; fallback starts if iptables fails | `fail2ban-client status sshd` |
-| [ ] | P4-05 | Compose `bastion`: 2222, networks, caps, volumes, healthcheck | 0.5h | P4-03 | Healthy, reachable on 2222 | `ssh -p 2222 ... ops@localhost` |
-| [ ] | P4-06 | `aegis.ps1 ssh` | 0.25h | P4-05 | One command opens shell as `ops` | `.\aegis.ps1 ssh` -> `id -un` = `ops` |
-| [ ] | P4-07 | `brute-demo.ps1` + `unban` + status prints active banaction | 0.5h | P4-04 | After 5 invalid-user attempts, banned list >= 1 | `.\aegis.ps1 brute` |
-| [ ] | P4-08 | `docs/ssh.md` | 0.25h | P4-06 | Commands real, fallback explained | review |
+| [x] | P4-01 | `keys` target: ed25519 lab keypair + `authorized_keys` | 0.5h | P1-05 | Key generated once, LF endings | `Get-Content pki/out/authorized_keys` |
+| [x] | P4-02 | `sshd_config`: key-only, no root, `AllowUsers ops`, modern crypto | 1h | P4-01 | Effective config correct | `docker exec aegis-bastion sshd -T` |
+| [x] | P4-03 | `entrypoint.sh`: host key persistence, syslogd, tail, fail2ban, sshd | 1.25h | P4-02 | Logs reach stdout and `/var/log/auth.log` | `docker compose logs bastion` |
+| [x] | P4-04 | `jail.local` + `aegis-log` fallback action | 0.75h | P4-03 | Jail active; fallback starts if iptables fails | `fail2ban-client status sshd` |
+| [x] | P4-05 | Compose `bastion`: 2222, networks, caps, volumes, healthcheck | 0.5h | P4-03 | Healthy, reachable on 2222 | `ssh -p 2222 ... ops@localhost` |
+| [x] | P4-06 | `aegis.ps1 ssh` | 0.25h | P4-05 | One command opens shell as `ops` | `.\aegis.ps1 ssh` -> `id -un` = `ops` |
+| [x] | P4-07 | `brute-demo.ps1` + `unban` + status prints active banaction | 0.5h | P4-04 | After 5 invalid-user attempts, banned list >= 1 | `.\aegis.ps1 brute` |
+| [x] | P4-08 | `docs/ssh.md` | 0.25h | P4-06 | Commands real, fallback explained | review |
 
 ### Phase 5 - Audit Harness (Dev B, 8h)
 

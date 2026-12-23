@@ -1,6 +1,6 @@
 ---
 title: "Phase 2: Hardened Edge & TLS"
-status: in-review
+status: done
 ---
 
 # Phase 2: Hardened Edge & TLS

@@ -7,14 +7,14 @@ gen_certs = docker run --rm -v "$(CURDIR)/pki:/pki" alpine:3.20 sh -c "apk add -
 
 ENV_FILE := .env
 
-.PHONY: help certs check-https-port pki-ready up down ps logs restart status config reset
+.PHONY: help certs check-https-port pki-dir pki-ready prepare up down ps logs restart status config reset keys
 
 ## help: list targets
 help:
 	@sed -n 's/^## //p' $(MAKEFILE_LIST)
 
 ## certs: generate lab CA + edge TLS certificate in pki/out (FORCE=1 rotates the leaf)
-certs:
+certs: pki-dir
 	$(call gen_certs,$(if $(FORCE),--force,))
 
 # HTTPS is fixed at 8443: the HTTP redirect points there (mirrors aegis.ps1).
@@ -24,13 +24,24 @@ check-https-port:
 		echo "ERROR: EDGE_HTTPS_PORT=$$p is not supported. HTTPS is fixed at 8443 because the HTTP redirect points there. Remove it from $(ENV_FILE)." >&2; exit 1; \
 	fi
 
+# pki/out must belong to the invoking user before any container writes into it:
+# a directory created by the (root) certificate container stops the host SSH
+# key step with "Permission denied". Only the directory is checked; the CA and
+# edge keys inside keep their owners and modes.
+pki-dir:
+	@mkdir -p pki/out
+	@[ -w pki/out ] || { echo "ERROR: pki/out is not writable by $$(id -un) (owner: $$(stat -c %U pki/out)). An older certificate run created it as root. Fix the directory only, then rerun: sudo chown $$(id -u):$$(id -g) pki/out" >&2; exit 1; }
+
 # Reissue the leaf when ca.crt, edge.crt or edge.key is missing; gen-certs.sh
 # stops with recovery steps instead of replacing an incomplete CA.
-pki-ready:
+pki-ready: pki-dir
 	@[ -f pki/out/ca.crt ] && [ -f pki/out/edge.crt ] && [ -f pki/out/edge.key ] || $(call gen_certs,)
 
-## up: build and start the stack
-up: check-https-port pki-ready
+# Shared by up and restart: HTTPS port contract, then PKI, then SSH key files.
+prepare: check-https-port pki-ready keys
+
+## up: build and start the stack (checks the HTTPS port, prepares PKI and SSH key files first)
+up: prepare
 	$(DC) up -d --build
 	$(DC) ps
 
@@ -46,8 +57,8 @@ ps:
 logs:
 	$(DC) logs -f --tail=100 $(SVC)
 
-## restart: start/recreate containers without rebuilding images
-restart:
+## restart: start/recreate containers without rebuilding images (same checks as up)
+restart: prepare
 	$(DC) up -d
 	$(DC) ps
 
@@ -58,6 +69,10 @@ status:
 ## config: print resolved compose configuration
 config:
 	$(DC) config
+
+## keys: generate or validate the lab SSH keypair + authorized_keys in pki/out (kept if valid)
+keys: pki-dir
+	@sh pki/ensure-keys.sh
 
 ## reset: also remove named volumes (destructive)
 reset:
