@@ -7,6 +7,7 @@ Python 3.11+ and zero `pip` packages).
 ## Scope and safety
 
 - Targets are restricted to loopback lab addresses: `localhost`, `127.0.0.1`, and `::1`.
+- For `localhost`, TCP connects to `127.0.0.1` while HTTP Host and TLS SNI retain `localhost`.
 - Fixed port checks only (no wide port scans or network discovery).
 - `--insecure` is rejected in `hardened` mode; ordinary HTTPS certificate verification stays on.
 - `--out` and `--md` must resolve to distinct paths (rejected with exit `2` before overwriting).
@@ -59,14 +60,14 @@ and baseline stack orchestration.
 | --- | --- | --- |
 | `--target` | `localhost` | Loopback target (`localhost`, `127.0.0.1`, `::1`). |
 | `--mode` | `hardened` | Expectation profile (`hardened` or `baseline`). |
-| `--ca` | `pki/out/ca.crt` | Path to local lab root CA certificate. |
+| `--ca` | `pki/out/ca.crt` | Required file in hardened mode. A missing CA exits with code 2. |
 | `--token` | env `API_TOKEN` | Bearer token for `HTTP-06` and `LOG-02` (prefer env var). |
 | `--insecure` | off | Allow unverified TLS probes (`--mode baseline` only). |
 | `--out` | `reports/after.json` (`before.json` in baseline) | JSON report path. |
 | `--md` | `reports/after.md` (`before.md` in baseline) | Markdown report path. |
 | `--no-fail` | off | Exit `0` even when verdict is `FAIL` (fatal errors still exit `2`). |
 | `--http-port` | env `EDGE_HTTP_PORT` or `8080` | Edge HTTP port override (1-65535). |
-| `--https-port` | env `EDGE_HTTPS_PORT` or `8443` | Edge HTTPS port override (1-65535). |
+| `--https-port` | env `EDGE_HTTPS_PORT` or `8443` | Fixed at 8443. Other values are rejected. |
 | `--ssh-port` | env `BASTION_SSH_PORT` or `2222` | Bastion SSH port override (1-65535). |
 | `--rate-limit-burst` | env `RATE_LIMIT_BURST` or `25` | Requests sent by `HTTP-08` (1-200). |
 
@@ -75,14 +76,18 @@ and baseline stack orchestration.
 | Code | Meaning |
 | --- | --- |
 | `0` | Verdict `PASS`, or valid run with `--no-fail`. |
-| `1` | Verdict `FAIL` (any `critical`/`high` failure, or all checks skipped). |
-| `2` | Invalid configuration, unsafe target, invalid `--insecure`, registry error, or write error. |
+| `1` | Verdict `FAIL` (any critical skip, critical/high failure, or all checks skipped). |
+| `2` | Invalid configuration, unsafe target, invalid `--insecure`, registry error, unexpected runner exception, or write error. |
 
 ## Side effects
 
-- `HTTP-06` sends one authorized `POST /api/items` with `{"title":"aegis-audit-probe"}` when
+- Before the burst, the first explicit API 429 triggers one 22-second wait and one retry.
+  A persistent 429 on health skips the dependent API probes. Burst requests never retry.
+- `HTTP-06` requires 401 for both missing and random invalid credentials, then sends one authorized `POST /api/items` with `{"title":"aegis-audit-probe"}` when
   `API_TOKEN` is set. Run against disposable lab data; if the 500-item store is full, `HTTP-06`
-  fails with an explicit HTTP `409` diagnostic.
+  fails with an explicit HTTP `409` diagnostic. Each successful run consumes one slot.
+  The lab starts with two items and exposes no delete endpoint. Use a fresh disposable stack
+  for repeated acceptance runs. The audit never resets application data.
 - `HTTP-08` runs last and sends up to `RATE_LIMIT_BURST` requests (default 25) to `/api/health`.
   Your loopback client can remain rate-limited briefly afterward; allow the burst window to
   recover before repeating the audit. If the very first burst request returns `429`, `HTTP-08`
@@ -98,23 +103,23 @@ Weights: `critical=5`, `high=3`, `medium=2`, `low=1` across 34 checks
 (5 critical, 16 high, 10 medium, 3 low = **96 possible points** before skips).
 
 ```text
-score = round(100 * passed_weight / evaluated_weight)
+score = round_half_up(100 * passed_weight / evaluated_weight)
 ```
 
-Skipped checks are excluded from both numerator and denominator.
+Skipped checks are excluded from both numerator and denominator. A critical skip forces FAIL even at 100 points. Ties round up (62.5 becomes 63). Unexpected exceptions in critical or high checks count as failures.
 
 - 1 `high` failure (93 / 96): `score = 97`, `verdict = "FAIL"`.
 - 1 `medium` failure (94 / 96): `score = 98`, `verdict = "PASS"`.
 - All checks skipped (0 / 0): `score = null`, `verdict = "FAIL"` (no fabricated percentage).
 
-`PASS` requires zero failed `critical` or `high` checks. Unexplained skips of mandatory checks
+`PASS` requires all critical checks to pass and no high check to fail. Unexplained skips of mandatory checks
 should still be treated as incomplete evidence during manual review.
 
 ## Modules and check order
 
 | Order | Module | IDs | Notes |
 | --- | --- | --- | --- |
-| 1 | `audit/checks_net.py` | `NET-01..04` | 1.5s TCP probes on fixed ports; requires explicit `refused` (timeouts `skip`), checks loopback Docker bindings, container health, and bastion ownership. |
+| 1 | `audit/checks_net.py` | `NET-01..04` | 3s TCP probes on fixed ports; requires explicit `refused` (timeouts `skip`), checks loopback Docker bindings, container health, bastion ownership and the SSH-2.0 banner. |
 | 2 | `audit/checks_tls.py` | `TLS-01..06` | Modern controls first; `SECLEVEL=0` legacy probes (EOF/unrecognized errors `skip`, only protocol alerts `pass`); pure-stdlib DER leaf SPKI check. |
 | 3 | `audit/checks_http.py` | `HTTP-01..09` | No redirect following; `HTTP-07` rejects upstream `413` and verifies edge log `upstream_time`; `HTTP-08` requires `200 ok` control before/at burst start. |
 | 4 | `audit/checks_headers.py` | `HDR-01..09` | Pure functions aggregated across all observed HTTPS responses; `HDR-04` uses `X-Frame-Options: DENY` OR CSP `frame-ancestors 'none'`. |
@@ -146,6 +151,12 @@ should still be treated as incomplete evidence during manual review.
   `HTTP-07` returns `skip`.
 - **`ISO-02` external control**: Checks `https://example.com` from the auditor host so an offline
   host or DNS outage produces `skip` instead of falsely proving container isolation.
+  A timed-out fetch counts as blocked only with explicit local health success, internal-only
+  Docker networks and a successful external control. Docker execution timeouts still skip.
+- TLS-06 may read a rejected leaf in a separate metadata-only handshake. This sends no HTTP
+  request or credentials and cannot satisfy TLS-01 through TLS-05.
+- HDR-06 checks the three disabled features in the shared Edge snippet. HDR-07 requires
+  both COOP and CORP to be `same-origin`.
 - **`TLS-01`/`TLS-02` report `cannot confirm: TLS 1.2/1.3 endpoint unreachable`**: Start the edge
   and verify `EDGE_HTTPS_PORT` before re-running.
 - **`TLS-06` leaf key parsing**: Reads the served leaf DER `SubjectPublicKeyInfo` directly

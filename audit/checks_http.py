@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 import http.client
 import json
+import secrets
+import socket
 import ssl
 import time
 from typing import TYPE_CHECKING
@@ -82,6 +84,12 @@ def default_http_requester(
         else:
             conn = http.client.HTTPConnection(cfg.target, port=port, timeout=cfg.http_timeout)
 
+        # Override only the TCP destination. http.client still uses the logical host for Host and SNI.
+        if cfg.target == "localhost":
+            conn._create_connection = lambda address, timeout, source: socket.create_connection(
+                (cfg.connect_host, address[1]), timeout, source
+            )
+
         # Send request without following redirects.
         send_error: OSError | None = None
         try:
@@ -140,6 +148,11 @@ def _request(
     assert isinstance(res, HttpResult)
     if record and res.observation is not None:
         ctx.record_http_observation(res.observation)
+        if res.observation.status == 429 and path.startswith("/api/") and not ctx.recovery_waited:
+            # Only retry explicit throttle responses, never ambiguous transport failures or burst probes.
+            ctx.recovery_waited = True
+            time.sleep(22)  # Drain the lab's 10-request burst at 30 requests/minute.
+            return _request(ctx, scheme, method, path, headers, body, label, record)
     return res
 
 
@@ -161,8 +174,8 @@ def _find_stack_marker(body_text: str) -> str | None:
 def _ensure_baseline_health(ctx: AuditContext) -> HttpObservation | None:
     if not ctx.http_collected:
         ctx.http_collected = True
-        _request(ctx, "https", "GET", "/api/health", label="health", record=True)
-    for obs in ctx.http_observations:
+        _request(ctx, "https", "GET", "/api/health", label="health")
+    for obs in reversed(ctx.http_observations):
         if obs.label == "health":
             return obs
     return None
@@ -192,7 +205,11 @@ def check_http_01(ctx: AuditContext) -> tuple[str, str]:
     if not location:
         return "fail", "308 response missing Location header"
 
-    parsed = urlsplit(location)
+    try:
+        parsed = urlsplit(location)
+        actual_port = parsed.port or 443
+    except ValueError:
+        return "fail", "malformed redirect Location"
     if parsed.scheme.lower() != "https":
         return "fail", f"redirect Location is not https:// ({location})"
 
@@ -200,7 +217,6 @@ def check_http_01(ctx: AuditContext) -> tuple[str, str]:
     if host not in ALLOWED_REDIRECT_HOSTS:
         return "fail", f"unsafe redirect target host: {host or 'missing'}"
 
-    actual_port = parsed.port or 443
     if actual_port != ctx.config.https_port:
         return (
             "fail",
@@ -242,7 +258,9 @@ def check_http_03(ctx: AuditContext) -> tuple[str, str]:
 
 
 def check_http_04(ctx: AuditContext) -> tuple[str, str]:
-    _ensure_baseline_health(ctx)
+    baseline = _ensure_baseline_health(ctx)
+    if baseline and baseline.status == 429:
+        return "skip", "API still rate-limited after recovery wait"
     probes = (("TRACE", "/api/health"), ("PUT", "/api/items"), ("DELETE", "/api/items"))
     bad: list[str] = []
     for method, path in probes:
@@ -257,7 +275,9 @@ def check_http_04(ctx: AuditContext) -> tuple[str, str]:
 
 
 def check_http_05(ctx: AuditContext) -> tuple[str, str]:
-    _ensure_baseline_health(ctx)
+    baseline = _ensure_baseline_health(ctx)
+    if baseline and baseline.status == 429:
+        return "skip", "API still rate-limited after recovery wait"
     path = "/api/nonexistent-aegis-probe"
     res = _request(ctx, "https", "GET", path, label="unknown_api_route", record=True)
     if res.observation is None:
@@ -285,7 +305,9 @@ def check_http_05(ctx: AuditContext) -> tuple[str, str]:
 
 
 def check_http_06(ctx: AuditContext) -> tuple[str, str]:
-    _ensure_baseline_health(ctx)
+    baseline = _ensure_baseline_health(ctx)
+    if baseline and baseline.status == 429:
+        return "skip", "API still rate-limited after recovery wait"
     payload = b'{"title":"aegis-audit-probe"}'
     json_hdr = {"Content-Type": "application/json"}
 
@@ -303,6 +325,14 @@ def check_http_06(ctx: AuditContext) -> tuple[str, str]:
         return "fail", f"unauthenticated POST /api/items failed: {unauth.error}"
     if unauth.observation.status != 401:
         return "fail", f"POST /api/items without token returned {unauth.observation.status}, expected 401"
+
+    wrong = _request(
+        ctx, "https", "POST", "/api/items",
+        headers={**json_hdr, "Authorization": f"Bearer {secrets.token_hex(32)}"},
+        body=payload, label="items_wrong_token",
+    )
+    if wrong.observation is None or wrong.observation.status != 401:
+        return "fail", "POST /api/items with invalid bearer token did not return 401"
 
     if not ctx.config.token:
         return "skip", "401 without token verified; API_TOKEN missing so 201 positive control skipped"
@@ -329,11 +359,13 @@ def check_http_06(ctx: AuditContext) -> tuple[str, str]:
         return "fail", f"POST /api/items with valid token returned {auth.observation.status}, expected 201"
     if auth.observation.request_id:
         ctx.auth_request_id = auth.observation.request_id
-    return "pass", "401 without token, 201 with valid bearer token"
+    return "pass", "401 without token and with invalid token, 201 with valid bearer token"
 
 
 def check_http_07(ctx: AuditContext) -> tuple[str, str]:
-    _ensure_baseline_health(ctx)
+    baseline = _ensure_baseline_health(ctx)
+    if baseline and baseline.status == 429:
+        return "skip", "API still rate-limited after recovery wait"
     padding = b"a" * (LARGE_BODY_BYTES - len(b'{"title":""}'))
     body = b'{"title":"' + padding + b'"}'
     res = _request(
@@ -496,7 +528,7 @@ def register(registry: CheckRegistry) -> None:
         "POST /api/items enforces bearer authentication",
         "HTTP",
         "high",
-        remediation="Verify API_TOKEN configuration and ensure POST /api/items returns 401 without and 201 with token.",
+        remediation="Require 401 for absent or invalid tokens and 201 for a valid token.",
     )(check_http_06)
     registry.check(
         "HTTP-07",

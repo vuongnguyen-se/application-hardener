@@ -122,9 +122,13 @@ class AuditConfig:
     app_container: str = "aegis-app"
     bastion_container: str = "aegis-bastion"
     log_path: str = "/var/log/nginx/access.log"
-    connect_timeout: float = 1.5
+    connect_timeout: float = 3.0
     http_timeout: float = 5.0
     docker_timeout: float = 10.0
+
+    @property
+    def connect_host(self) -> str:
+        return "127.0.0.1" if self.target == "localhost" else self.target
 
 
 @dataclass(frozen=True)
@@ -184,6 +188,7 @@ class AuditContext:
     config: AuditConfig
     docker_runner: Callable[[list[str], float], ExecResult] = default_docker_runner
     tcp_probe: Callable[[str, int, float], tuple[bool, str]] | None = None
+    ssh_banner: Callable[[str, int, float], bytes] | None = None
     tls_probe: Callable[..., object] | None = None
     http_requester: Callable[..., object] | None = None
     external_egress_control: Callable[[], tuple[bool, str]] | None = None
@@ -191,6 +196,7 @@ class AuditContext:
     request_ids: list[str] = field(default_factory=list)
     auth_request_id: str = ""
     http_collected: bool = False
+    recovery_waited: bool = False
     tls_state: dict[str, object] = field(default_factory=dict)
     edge_log_text: str | None = None
     edge_log_error: str | None = None
@@ -428,16 +434,18 @@ def compute_summary(results: list[CheckResult]) -> dict[str, object]:
 
     earned = 0
     possible = 0
-    crit_or_high_fail = False
+    verdict_failed = False
     for r in results:
         if r.status == "skip":
+            if r.severity == "critical":
+                verdict_failed = True
             continue
         weight = SEVERITY_WEIGHTS[r.severity]
         possible += weight
         if r.status == "pass":
             earned += weight
         elif r.status == "fail" and r.severity in ("critical", "high"):
-            crit_or_high_fail = True
+            verdict_failed = True
 
     if possible == 0:
         # All checks skipped: no fabricated percentage, unsuccessful verdict.
@@ -450,8 +458,8 @@ def compute_summary(results: list[CheckResult]) -> dict[str, object]:
             "verdict": "FAIL",
         }
 
-    score = round(100 * earned / possible)
-    verdict = "FAIL" if crit_or_high_fail else "PASS"
+    score = (200 * earned + possible) // (2 * possible)  # nearest integer, ties up
+    verdict = "FAIL" if verdict_failed else "PASS"
     return {
         "total": total,
         "pass": passed,
@@ -483,10 +491,10 @@ def run_checks(registry: CheckRegistry, ctx: AuditContext) -> list[CheckResult]:
         try:
             status, evidence = chk.fn(ctx)
         except Exception as exc:
-            status = "skip"
+            status = "fail" if chk.severity in ("critical", "high") else "skip"
             evidence = f"check error: {type(exc).__name__}"
         if status not in VALID_STATUSES:
-            status = "skip"
+            status = "fail" if chk.severity in ("critical", "high") else "skip"
             evidence = f"invalid check status returned for {chk.id}"
         results_by_id[chk.id] = CheckResult(
             id=chk.id,
@@ -743,7 +751,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--https-port",
         default=None,
-        help="Published edge HTTPS port override (default: EDGE_HTTPS_PORT or 8443).",
+        help="Edge HTTPS port must be 8443.",
     )
     parser.add_argument(
         "--ssh-port",
@@ -781,6 +789,8 @@ def config_from_args(args: argparse.Namespace, env: dict[str, str] | None = None
 
     http_port = _parse_int_range(http_raw, "http port", 1, 65535)
     https_port = _parse_int_range(https_raw, "https port", 1, 65535)
+    if https_port != 8443:
+        raise ConfigError("edge HTTPS port must be 8443")
     ssh_port = _parse_int_range(ssh_raw, "ssh port", 1, 65535)
     rate_limit_burst = _parse_int_range(burst_raw, "rate limit burst", 1, 200)
 
@@ -793,6 +803,8 @@ def config_from_args(args: argparse.Namespace, env: dict[str, str] | None = None
     out_md = Path(args.md) if args.md else Path("reports") / f"{default_stem}.md"
     if _paths_equal(out_json, out_md):
         raise ConfigError("--out and --md must resolve to different file paths")
+    if mode == "hardened" and not Path(args.ca).is_file():
+        raise ConfigError("hardened mode requires a lab CA file (--ca)")
     token = args.token if args.token is not None else environ.get("API_TOKEN", "")
 
     return AuditConfig(
@@ -813,6 +825,14 @@ def config_from_args(args: argparse.Namespace, env: dict[str, str] | None = None
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _run(argv)
+    except Exception as exc:
+        print(f"ERROR: audit aborted ({type(exc).__name__})", file=sys.stderr)
+        return 2
+
+
+def _run(argv: list[str] | None) -> int:
     parser = build_parser()
     try:
         args = parser.parse_args(argv)

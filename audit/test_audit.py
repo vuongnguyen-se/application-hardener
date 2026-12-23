@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 AUDIT_DIR = Path(__file__).resolve().parent
 if str(AUDIT_DIR) not in sys.path:
@@ -185,7 +185,7 @@ def _make_good_http_requester(
                 resp_body = body_limit_body
                 resp_headers["Content-Type"] = body_limit_ctype
                 resp_headers["X-Request-ID"] = req_413_id
-            elif headers and "Authorization" in headers:
+            elif headers and "Authorization" in headers and headers["Authorization"] == f"Bearer {ctx.config.token}":
                 if auth_error is not None:
                     return checks_http.HttpResult(None, auth_error)
                 status = items_auth_status
@@ -345,7 +345,8 @@ class RegistryAndSchemaTests(unittest.TestCase):
         skip_summary = aegis_audit.compute_summary(mk({"ISO-01": "skip", "LOG-03": "skip"}))
         self.assertEqual(skip_summary["skip"], 2)
         self.assertEqual(skip_summary["score"], 100)
-        self.assertEqual(skip_summary["verdict"], "PASS")
+        self.assertEqual(skip_summary["verdict"], "FAIL")
+        self.assertEqual(aegis_audit.compute_summary(mk({"LOG-03": "skip"}))["verdict"], "PASS")
 
         all_skip = aegis_audit.compute_summary(mk({c.id: "skip" for c in ordered}))
         self.assertIsNone(all_skip["score"])
@@ -937,6 +938,117 @@ class NetTlsHttpIsoLogTests(unittest.TestCase):
         self.assertEqual(checks_logs.check_log_02(missing_auth_row)[0], "fail")
 
 
+class DevAReviewTests(unittest.TestCase):
+    def test_loopback_tcp_keeps_http_host_and_tls_identity(self):
+        ctx = aegis_audit.AuditContext(config=aegis_audit.AuditConfig())
+        with patch.object(checks_net.socket, "create_connection") as dial:
+            checks_net._probe(ctx, 3080)
+            dial.assert_called_once_with(("127.0.0.1", 3080), timeout=3.0)
+        with patch.object(checks_http.socket, "create_connection") as dial, \
+                patch.object(checks_http, "_build_ssl_context") as ssl_ctx, \
+                patch.object(checks_http.http.client.HTTPSConnection, "getresponse", side_effect=OSError):
+            checks_http.default_http_requester(ctx, "https", "GET", "/")
+            self.assertEqual(dial.call_args.args[0], ("127.0.0.1", 8443))
+            wrap = ssl_ctx.return_value.wrap_socket
+            self.assertEqual(wrap.call_args.kwargs["server_hostname"], "localhost")
+            self.assertIn(b"Host: localhost:8443", wrap.return_value.sendall.call_args.args[0])
+
+    def test_controlled_egress_timeout_requires_all_controls(self):
+        runner = _make_docker_stub()
+
+        def docker(args, timeout):
+            if "node" in args:
+                return aegis_audit.ExecResult(6, "local_ok\n", "TimeoutError")
+            return runner(args, timeout)
+
+        for online, expected in ((True, "pass"), (False, "skip")):
+            ctx = aegis_audit.AuditContext(config=aegis_audit.AuditConfig(), docker_runner=docker,
+                                           external_egress_control=lambda: (online, "control"))
+            self.assertEqual(checks_isolation.check_iso_02(ctx)[0], expected)
+
+    def test_wrong_bearer_must_be_rejected(self):
+        requester = _make_good_http_requester()
+
+        def permissive(ctx, *args, **kwargs):
+            if kwargs["label"] == "items_wrong_token":
+                self.assertNotEqual(kwargs["headers"]["Authorization"], f"Bearer {ctx.config.token}")
+                kwargs["headers"]["Authorization"] = f"Bearer {ctx.config.token}"
+            return requester(ctx, *args, **kwargs)
+
+        ctx = aegis_audit.AuditContext(config=aegis_audit.AuditConfig(token=SENTINEL_TOKEN),
+                                       http_requester=permissive)
+        self.assertEqual(checks_http.check_http_06(ctx)[0], "fail")
+        self.assertFalse(ctx.auth_request_id)
+
+    def test_malformed_redirect_and_unexpected_check_errors(self):
+        obs = aegis_audit.HttpObservation(label="redirect", method="GET", path="/", status=308,
+                                          headers=(("Location", "https://localhost:99999/"),), body_text="")
+        ctx = aegis_audit.AuditContext(config=aegis_audit.AuditConfig(),
+                                       http_requester=Mock(return_value=checks_http.HttpResult(obs)))
+        self.assertEqual(checks_http.check_http_01(ctx)[0], "fail")
+        registry = Mock()
+        registry.ordered.return_value = [
+            aegis_audit.Check("NET-01", "probe", "NET", "critical", Mock(side_effect=ValueError)),
+            aegis_audit.Check("HTTP-01", "redirect", "HTTP", "high", Mock(side_effect=ValueError)),
+        ]
+        self.assertEqual([r.status for r in aegis_audit.run_checks(registry, ctx)], ["fail", "fail"])
+
+    def test_hardened_config_and_runner_crash(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(aegis_audit.main(["--ca", str(Path(tmp) / "missing"), "--no-fail"]), 2)
+            self.assertIn("CA file", err.getvalue())
+            self.assertEqual(aegis_audit.main(["--ca", __file__, "--https-port", "9443"]), 2)
+            with patch.dict(os.environ, {"EDGE_HTTPS_PORT": "9443"}):
+                self.assertEqual(aegis_audit.main(["--ca", __file__]), 2)
+            with patch.object(aegis_audit, "run_checks", side_effect=RuntimeError(SENTINEL_TOKEN)):
+                self.assertEqual(aegis_audit.main(["--ca", __file__, "--no-fail"]), 2)
+            self.assertNotIn(SENTINEL_TOKEN, err.getvalue())
+
+    @patch.object(checks_http.time, "sleep")
+    def test_bounded_rate_limit_recovery(self, sleep):
+        limited = _make_good_http_requester(health_status=429)
+        good = _make_good_http_requester()
+        for recover, expected in ((True, "pass"), (False, "skip")):
+            def request(*args, **kwargs):
+                fn = limited if not recover or not args[0].recovery_waited else good
+                return fn(*args, **kwargs)
+
+            ctx = aegis_audit.AuditContext(config=aegis_audit.AuditConfig(token=SENTINEL_TOKEN),
+                                           http_requester=request)
+            self.assertEqual(checks_http.check_http_05(ctx)[0], expected)
+            self.assertEqual(checks_http.check_http_06(ctx)[0], expected)
+            sleep.assert_called_once_with(22)
+            sleep.reset_mock()
+
+    def test_untrusted_leaf_metadata_does_not_override_verification(self):
+        expired = _make_rsa_cert_der(1024, datetime.now(timezone.utc) - timedelta(days=2))
+
+        def probe(*args, **kwargs):
+            if kwargs["verify"]:
+                return checks_tls.TlsProbeOutcome("cert_error", "invalid leaf")
+            return checks_tls.TlsProbeOutcome("ok", "metadata", cert_der=expired)
+
+        ctx = aegis_audit.AuditContext(config=aegis_audit.AuditConfig(), tls_probe=probe)
+        self.assertEqual(checks_tls.check_tls_06(ctx)[0], "fail")
+        self.assertEqual(checks_tls.check_tls_03(ctx)[0], "fail")
+        self.assertEqual(checks_tls.check_tls_01(ctx)[0], "fail")
+
+    def test_strict_policy_headers(self):
+        self.assertEqual(checks_headers.eval_hdr_06({"Permissions-Policy": "camera=* "})[0], "fail")
+        for header, value in (("Cross-Origin-Opener-Policy", "unsafe-none"),
+                              ("Cross-Origin-Resource-Policy", "cross-origin")):
+            self.assertEqual(checks_headers.eval_hdr_07({**GOOD_HEADERS, header: value})[0], "fail")
+
+    def test_ssh_banner_and_score_half_up(self):
+        for banner, expected in ((b"", "fail"), (b"HTTP/1.1", "fail"), (b"SSH-2.0-", "pass")):
+            ctx = aegis_audit.AuditContext(config=aegis_audit.AuditConfig(), docker_runner=_make_docker_stub(),
+                                           tcp_probe=lambda *_: (True, "connected"), ssh_banner=lambda *_: banner)
+            self.assertEqual(checks_net.check_net_04(ctx)[0], expected)
+        results = [aegis_audit.CheckResult("NET-01", "a", "NET", "critical", "pass", ""),
+                   aegis_audit.CheckResult("NET-03", "b", "NET", "high", "fail", "")]
+        self.assertEqual(aegis_audit.compute_summary(results)["score"], 63)
+
+
 class EndToEndAndCliTests(unittest.TestCase):
     def test_full_hardened_run_and_negative_control(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -954,6 +1066,7 @@ class EndToEndAndCliTests(unittest.TestCase):
                 config=cfg,
                 docker_runner=_make_docker_stub(),
                 tcp_probe=lambda h, p, t: (p in (8080, 8443, 2222), "connected" if p in (8080, 8443, 2222) else "refused"),
+                ssh_banner=lambda *_: b"SSH-2.0-test",
                 tls_probe=_make_good_tls_probe(cert_der),
                 http_requester=_make_good_http_requester(),
                 external_egress_control=lambda: (True, "HTTP 200"),
@@ -970,6 +1083,7 @@ class EndToEndAndCliTests(unittest.TestCase):
                 config=cfg,
                 docker_runner=_make_docker_stub(),
                 tcp_probe=lambda h, p, t: (p in (8080, 8443, 2222), "connected" if p in (8080, 8443, 2222) else "refused"),
+                ssh_banner=lambda *_: b"SSH-2.0-test",
                 tls_probe=_make_good_tls_probe(cert_der),
                 http_requester=_make_good_http_requester(headers_override={"method:TRACE": no_hsts}),
                 external_egress_control=lambda: (True, "HTTP 200"),
@@ -1053,8 +1167,8 @@ class EndToEndAndCliTests(unittest.TestCase):
             ]
             with patch.object(aegis_audit, "run_checks", return_value=fake_results):
                 with redirect_stdout(io.StringIO()):
-                    rc_fail = aegis_audit.main(["--out", str(out_json), "--md", str(out_md)])
-                    rc_nofail = aegis_audit.main(["--no-fail", "--out", str(out_json), "--md", str(out_md)])
+                    rc_fail = aegis_audit.main(["--ca", __file__, "--out", str(out_json), "--md", str(out_md)])
+                    rc_nofail = aegis_audit.main(["--ca", __file__, "--no-fail", "--out", str(out_json), "--md", str(out_md)])
             self.assertEqual(rc_fail, 1)
             self.assertEqual(rc_nofail, 0)
             self.assertTrue(out_json.exists())
@@ -1064,7 +1178,7 @@ class EndToEndAndCliTests(unittest.TestCase):
             with patch.object(aegis_audit, "run_checks", return_value=fake_results):
                 with patch.object(aegis_audit, "atomic_write_text", side_effect=OSError("disk full")):
                     with redirect_stderr(io.StringIO()):
-                        rc_io = aegis_audit.main(["--out", str(out_json), "--md", str(out_md)])
+                        rc_io = aegis_audit.main(["--ca", __file__, "--out", str(out_json), "--md", str(out_md)])
             self.assertEqual(rc_io, 2)
 
 

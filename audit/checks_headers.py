@@ -134,6 +134,9 @@ def eval_hdr_06(raw: HeaderInput) -> tuple[str, str]:
     values = [v for v in headers.get("permissions-policy", []) if v]
     if not values:
         return "fail", "missing Permissions-Policy"
+    directives = [part.strip() for part in values[0].split(",")]
+    if len(values) != 1 or sorted(directives) != ["camera=()", "geolocation=()", "microphone=()"]:
+        return "fail", "expected camera, geolocation and microphone to be disabled"
     return "pass", values[0]
 
 
@@ -148,6 +151,8 @@ def eval_hdr_07(raw: HeaderInput) -> tuple[str, str]:
         missing.append("Cross-Origin-Resource-Policy")
     if missing:
         return "fail", f"missing {', '.join(missing)}"
+    if coop != ["same-origin"] or corp != ["same-origin"]:
+        return "fail", "COOP and CORP must both be same-origin"
     return "pass", f"COOP={coop[0]}; CORP={corp[0]}"
 
 
@@ -234,7 +239,7 @@ def register(registry: CheckRegistry) -> None:
         ),
         (
             "HDR-06",
-            "Permissions-Policy is present",
+            "Permissions-Policy disables camera, microphone and geolocation",
             "low",
             eval_hdr_06,
             "Set Permissions-Policy in the shared security headers snippet.",

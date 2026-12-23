@@ -263,7 +263,7 @@ def default_tls_probe(
         return TlsProbeOutcome("client_unsupported", f"{version_name} unsupported by Python ssl")
 
     try:
-        if verify and ca_path is not None:
+        if verify:
             context = ssl.create_default_context(cafile=ca_path)
             context.check_hostname = True
             context.verify_mode = ssl.CERT_REQUIRED
@@ -271,7 +271,7 @@ def default_tls_probe(
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             context.check_hostname = False
             context.verify_mode = ssl.CERT_NONE
-        if legacy_ciphers:
+        if legacy_ciphers or not verify:
             context.set_ciphers("DEFAULT:@SECLEVEL=0")
         context.minimum_version = tls_version
         context.maximum_version = tls_version
@@ -314,9 +314,9 @@ def _call_probe(
     legacy_ciphers: bool = False,
 ) -> TlsProbeOutcome:
     probe_fn = ctx.tls_probe or default_tls_probe
-    ca_path = str(ctx.config.ca_path) if verify and ctx.config.ca_path.exists() else None
+    ca_path = str(ctx.config.ca_path) if verify else None
     result = probe_fn(
-        ctx.config.target,
+        ctx.config.connect_host,
         ctx.config.https_port,
         ctx.config.http_timeout,
         version_name=version_name,
@@ -333,7 +333,7 @@ def _ensure_modern_controls(ctx: AuditContext) -> None:
     if "modern_done" in ctx.tls_state:
         return
     cfg = ctx.config
-    verify = not cfg.insecure and cfg.ca_path.exists()
+    verify = not cfg.insecure
     host = "localhost" if cfg.target in ("localhost", "127.0.0.1", "::1") else cfg.target
     res12 = _call_probe(ctx, "TLSv1.2", server_hostname=host, verify=verify)
     res13 = _call_probe(ctx, "TLSv1.3", server_hostname=host, verify=verify)
@@ -432,8 +432,14 @@ def check_tls_06(ctx: AuditContext) -> tuple[str, str]:
     _ensure_modern_controls(ctx)
     leaf_der = ctx.tls_state.get("leaf_der")
     if not isinstance(leaf_der, (bytes, bytearray)):
-        # In hardened mode when CA exists, attempt one unverified metadata read only if TLS-05/modern didn't yield DER.
-        return "skip", "no served leaf certificate DER captured"
+        # Diagnostic only. Never use this result as proof of trust or protocol support.
+        for version in ("TLSv1.3", "TLSv1.2"):
+            if ctx.tls_state[version].outcome == "cert_error":
+                leaf_der = _call_probe(ctx, version, server_hostname="localhost", verify=False).cert_der
+                if leaf_der:
+                    break
+        if not leaf_der:
+            return "skip", "no served leaf certificate DER captured"
 
     try:
         info = parse_leaf_cert_info(bytes(leaf_der))

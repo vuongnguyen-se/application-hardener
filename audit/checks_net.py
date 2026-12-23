@@ -33,7 +33,7 @@ def default_tcp_probe(host: str, port: int, timeout: float) -> tuple[bool, str]:
 
 def _probe(ctx: AuditContext, port: int) -> tuple[bool, str]:
     probe_fn = ctx.tcp_probe or default_tcp_probe
-    return probe_fn(ctx.config.target, port, ctx.config.connect_timeout)
+    return probe_fn(ctx.config.connect_host, port, ctx.config.connect_timeout)
 
 
 def _format_open_ports(ports: list[int], docker_ports: dict[int, list[str]] | None) -> str:
@@ -189,6 +189,12 @@ def check_net_03(ctx: AuditContext) -> tuple[str, str]:
     return "pass", f"all checked datastore ports refused: {list(DATASTORE_PORTS)}"
 
 
+def _read_ssh_banner(host: str, port: int, timeout: float) -> bytes:
+    with socket.create_connection((host, port), timeout=timeout) as sock:
+        with sock.makefile("rb") as stream:
+            return stream.read(8)
+
+
 def check_net_04(ctx: AuditContext) -> tuple[str, str]:
     ssh_port = ctx.config.ssh_port
     reachable, detail = _probe(ctx, ssh_port)
@@ -212,6 +218,12 @@ def check_net_04(ctx: AuditContext) -> tuple[str, str]:
         valid = [b for b in (bastion_bindings or []) if b.container_port == "22/tcp" and b.host_ip in LOOPBACK_IPS]
         if not valid:
             return "fail", f"port {ssh_port} reachable on host but not bound to loopback 22/tcp by {ctx.config.bastion_container}"
+        try:
+            banner = (ctx.ssh_banner or _read_ssh_banner)(ctx.config.connect_host, ssh_port, ctx.config.connect_timeout)
+        except OSError as exc:
+            return "fail", f"SSH banner unavailable on {ssh_port} ({type(exc).__name__})"
+        if not banner.startswith(b"SSH-2.0-"):
+            return "fail", f"missing SSH-2.0 banner on {ssh_port}"
         return "pass", f"bastion SSH port {ssh_port} reachable and owned by {ctx.config.bastion_container} ({valid[0].host_ip}:{ssh_port}->22/tcp)"
 
     # Baseline mode omits bastion; report absence as fail so baseline vs hardened scores stay comparable (P6).

@@ -22,10 +22,11 @@ EGRESS_PROBE_JS = (
     "const local=await fetch('http://127.0.0.1:3080/api/health',{signal:AbortSignal.timeout(3000)});"
     "const body=await local.json().catch(()=>null);"
     "if(local.status!==200||!body||body.status!=='ok'){console.error('local_failed:'+local.status);process.exit(3);}"
+    "console.log('local_ok');"
     "try{await fetch('https://example.com',{signal:AbortSignal.timeout(4000)});"
     "console.error('egress_open');process.exit(0);}"
     "catch(e){"
-    "const code=String((e&&e.cause&&e.cause.code)||(e&&e.code)||(e&&e.name)||'unknown');"
+    "const code=String(e?.name==='TimeoutError'?e.name:(e?.cause?.code||e?.code||e?.name||'unknown'));"
     "if(/^(CERT_|ERR_TLS|ERR_SSL|UNABLE_TO_VERIFY|DEPTH_ZERO_|SELF_SIGNED)/.test(code)){console.error('tls_error:'+code);process.exit(4);}"
     "if(['ENETUNREACH','EHOSTUNREACH','ENOTFOUND','EAI_AGAIN','ECONNREFUSED'].includes(code)){console.error(code);process.exit(2);}"
     "if(['TimeoutError','AbortError','UND_ERR_CONNECT_TIMEOUT','ETIMEDOUT'].includes(code)){console.error(code);process.exit(6);}"
@@ -149,9 +150,13 @@ def check_iso_02(ctx: AuditContext) -> tuple[str, str]:
         return "skip", f"local health control failed inside {container} ({detail}); cannot prove egress isolation"
     if res.returncode == 4 or TLS_ERROR_RE.search(detail):
         return "fail", f"app reached TLS peer https://example.com before TLS/cert error ({detail})"
-    if res.returncode == 6 or TIMEOUT_ERROR_RE.search(detail):
+    controlled_timeout = (
+        res.returncode == 6 and res.stdout.strip() == "local_ok"
+        and detail in {"TimeoutError", "UND_ERR_CONNECT_TIMEOUT", "ETIMEDOUT"}
+    )
+    if not controlled_timeout and (res.returncode == 6 or TIMEOUT_ERROR_RE.search(detail)):
         return "skip", f"egress probe timed out ({detail}); timeout alone cannot prove network isolation"
-    if res.returncode != 2 or detail not in BLOCKED_EGRESS_CODES:
+    if not controlled_timeout and (res.returncode != 2 or detail not in BLOCKED_EGRESS_CODES):
         return "skip", f"inconclusive egress probe exit {res.returncode} ({detail or 'no output'})"
 
     if net_status == "unknown":
