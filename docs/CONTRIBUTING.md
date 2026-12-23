@@ -1,34 +1,105 @@
-# Contributing (stub - finalized in phase 7)
+# Contributing
 
-Two developers, strict file ownership per phase, one branch per phase.
+Two developers, two lanes, strict file ownership, and every change reviewed by the other
+developer. The task board is
+[`plans/261220-0605-aegis-hardened-edge/TASKS.md`](../plans/261220-0605-aegis-hardened-edge/TASKS.md).
 
-## Branches
-
-- `dev-a/feat/p<NN>-<slug>` (edge, bastion, docs, CI-infra)
-- `dev-b/feat/p<NN>-<slug>` (app, audit, evidence, release)
+| | GitHub | Lane |
+|---|---|---|
+| **Dev A** | `@vuongnguyen-se` | edge, bastion, PKI, docs, CI, Ansible |
+| **Dev B** | `@NguyenTrung1375` | app, audit, baseline evidence, release |
 
 ## Ground rules
 
-1. No direct pushes to `main`; every change goes through a PR from a feature branch.
-2. One approval from the other developer + CI green + `aegis.ps1 audit` passing.
-   The reviewer runs the task's **Verify** command, approves, and does the merge
-   (squash and merge). The author never merges their own PR.
-3. Put the task ID from `TASKS.md` in the commit subject (`P2-04: add security headers snippet`).
-4. Do not edit files owned by the other lane; request the change in the PR.
-5. Shared contracts (service names, networks, ports, env var names, report JSON schema) need
-   both developers to agree in the PR thread.
+1. No direct pushes to `main`. Every change goes through a PR from a feature branch.
+2. The **other** developer reviews, runs the task's **Verify** command, approves and merges
+   (**Squash and merge**). The author never merges their own PR.
+3. Put the task ID in the commit subject and the PR title: `P2-04: add security headers snippet`.
+   Commit messages are in English.
+4. Do not edit the other lane's files (matrix below). Ask in the PR or on the review issue.
+5. Shared contracts need both developers to agree in the PR thread: service names, networks,
+   ports, env var names, container names and the audit report JSON schema.
+6. Record a significant choice or a change to the plan in [`DECISIONS.md`](DECISIONS.md).
 
-Full ownership matrix, PR checklist and definition of done:
-[`plans/261220-0605-aegis-hardened-edge/TASKS.md`](../plans/261220-0605-aegis-hardened-edge/TASKS.md).
+## Branches
+
+- `dev-a/feat/p<NN>-<slug>` and `dev-b/feat/p<NN>-<slug>`, one branch per phase.
+- When `main` moves while your PR is open, **merge `main` into your branch**; do not rebase
+  or force-push a branch under review (decision 22). The squash keeps `main` linear.
+- Delete a branch after its PR merges.
+
+## Ownership matrix
+
+| Path | Owner | Phase |
+|------|-------|-------|
+| `compose.yaml` skeleton, `aegis.ps1` core, `Makefile` core, `.env.example` layout | A | 1 |
+| `edge/**`, `pki/**`, `docs/tls.md`; `compose.yaml` `edge` block; `aegis.ps1` `certs` | A | 2 |
+| `app/**`, `docs/api.md`; `compose.yaml` `app` block; `.env.example` `API_TOKEN`, `TRUST_PROXY` | B | 3 |
+| `bastion/**`, `scripts/brute-demo.ps1`, `docs/ssh.md`; `compose.yaml` `bastion` block, `mgmt-net`, `bastion-*` volumes; `aegis.ps1` `keys`, `ssh`, `brute`, `unban` | A | 4 |
+| `audit/**` (except `logwatch.py`), `docs/AUDIT.md`; `aegis.ps1` / `Makefile` `audit` | B | 5 |
+| `edge-baseline/**`, `compose.baseline.yaml`, `audit/compare.py`, `reports/**`, `docs/BASELINE.md`; `aegis.ps1` `baseline`, `evidence`; README evidence block | B | 6 |
+| `docs/` (ARCHITECTURE, THREAT-MODEL, RUNBOOK, DECISIONS, DOCKER-UFW, OBSERVABILITY, this file), `SECURITY.md`, `audit/logwatch.py`, `observability/**`, `compose.observability.yaml`; `aegis.ps1` `traffic`, `obs-*`, `status`; README structure | A | 7 |
+| `.github/workflows/**`, `ansible/**`, `docs/VPS.md` | A | 8 |
+| `docs/DEMO.md`, `CHANGELOG.md`, release tags | B | 8 |
+| `plans/**` (tick your own tasks only), `.github/CODEOWNERS`, PR template | both | - |
+
+`.github/CODEOWNERS` maps these paths to the **other** lane, so GitHub requests the right
+reviewer automatically.
+
+## Review flow
+
+1. **Author** opens the PR with the template filled in and real verify output, and requests
+   the other developer.
+2. **Reviewer** pulls the branch and runs the Verify commands. For anything beyond a nit, the
+   reviewer opens a **review issue** (`P<N> review: fixes needed before merging Phase <N>`)
+   with a checklist, and marks the PR **Request changes**.
+3. **Author** fixes each item, ticks it, and replies on the issue item by item with the retest
+   output. Then re-requests review.
+4. **Reviewer** re-checks, approves, squash-merges, and closes the issue (link it with
+   `Closes #N` in the PR body so it closes on merge).
+
+## PR checklist
+
+Paste into every PR (also in `.github/pull_request_template.md`):
+
+```
+- [ ] Task ID in title (e.g. P2-04: ...)
+- [ ] Only files owned by this phase/lane changed (or owner approved)
+- [ ] Local verify output pasted
+- [ ] `.\aegis.ps1 audit` still PASS (or expected new fails explained)
+- [ ] Docs touched if ports/env/files/schema changed
+- [ ] No secret value in diff, logs, or screenshots
+- [ ] Reviewed by the other developer
+```
+
+## Definition of done (every task)
+
+1. Committed on the owner's branch; PR open with the task ID in the title.
+2. The task's **Verify** command ran locally; real output pasted in the PR.
+3. The other developer reviewed and approved; CI green (from Phase 8).
+4. `TASKS.md` and the phase `## Todo` ticked; phase `status` updated.
+5. Any new secret, port, file path or env var is in `.env.example` and `docs/`.
+6. No shared-contract change without both developers agreeing.
+
+## Working on Windows
+
+- `aegis.ps1` is the main CLI and must run on Windows PowerShell 5.1 (no `?:`, `??`, `&&`).
+  `make` mirrors it for Linux and WSL.
+- Files used inside Linux containers must keep LF endings. `.gitattributes` (and
+  `bastion/.gitattributes`) pin them; check with `git ls-files --eol <path>`.
+- PowerShell may run Git for Windows' `ssh.exe`, which treats `NUL` as a file name. Use a real
+  path such as `pki/out/known_hosts` instead of `UserKnownHostsFile=NUL`.
+- Push with the GitHub account of your lane; a different signed-in account gets a 403.
 
 ## How the review rule is enforced
 
-The repo is private on a free GitHub plan, so GitHub branch protection is not available
-and cannot block a merge. The rule is enforced by process instead:
+The repo is private on a free GitHub plan, so branch protection cannot block a merge. The rule
+is kept by process: CODEOWNERS requests the reviewer, the PR template carries the checklist,
+and both developers agree not to push to `main` or merge their own PR.
 
-- `.github/CODEOWNERS` auto-requests the other developer as reviewer on every PR.
-- `.github/pull_request_template.md` carries the checklist and the merge steps.
-- Both developers agree not to push to `main` and not to merge their own PR.
+If the repo moves to GitHub Pro (or becomes public), protect `main`: require a PR, one
+approving review from Code Owners, green CI, and no bypass.
 
-If the repo moves to GitHub Pro (or becomes public), enable branch protection on `main`:
-require a PR, 1 approving review, review from Code Owners, and disallow bypass.
+## Security
+
+See [`SECURITY.md`](../SECURITY.md) for scope, reporting and the lab-only warning.

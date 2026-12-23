@@ -18,6 +18,8 @@
 /compose.observability.yaml @NguyenTrung1375
 /aegis.ps1           @NguyenTrung1375
 /Makefile            @NguyenTrung1375
+/scripts/            @NguyenTrung1375
+/SECURITY.md         @NguyenTrung1375
 
 # Lane B files -> reviewed by Dev A
 /app/                @vuongnguyen-se
@@ -25,3 +27,11 @@
 /reports/            @vuongnguyen-se
 /edge-baseline/      @vuongnguyen-se
 /compose.baseline.yaml @vuongnguyen-se
+
+# Exceptions inside the other lane's folders (later lines win)
+/docs/api.md         @vuongnguyen-se
+/docs/AUDIT.md       @vuongnguyen-se
+/docs/BASELINE.md    @vuongnguyen-se
+/docs/DEMO.md        @vuongnguyen-se
+/CHANGELOG.md        @vuongnguyen-se
+/audit/logwatch.py   @NguyenTrung1375
