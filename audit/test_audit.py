@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
+from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import io
 import json
@@ -1047,6 +1049,105 @@ class DevAReviewTests(unittest.TestCase):
         results = [aegis_audit.CheckResult("NET-01", "a", "NET", "critical", "pass", ""),
                    aegis_audit.CheckResult("NET-03", "b", "NET", "high", "fail", "")]
         self.assertEqual(aegis_audit.compute_summary(results)["score"], 63)
+
+
+class RateLimitRegressionTests(unittest.TestCase):
+    def run_fixture(self, responses, *, leak=False, auth_error=None):
+        calls = Counter()
+        good = _make_good_http_requester(auth_error=auth_error)
+
+        def request(*args, **kwargs):
+            label = kwargs["label"]
+            calls[label] += 1
+            result = good(*args, **kwargs)
+            sequence = responses.get(label, ())
+            if calls[label] <= len(sequence):
+                status = sequence[calls[label] - 1]
+                return replace(result, observation=replace(result.observation, status=status))
+            return result
+
+        der = _make_ec_cert_der("1.2.840.10045.3.1.7", datetime.now(timezone.utc) + timedelta(days=90))
+        ctx = aegis_audit.AuditContext(
+            config=aegis_audit.AuditConfig(ca_path=Path(__file__), token=SENTINEL_TOKEN, rate_limit_delay=0),
+            docker_runner=_make_docker_stub(log_text=_default_log_text() + (SENTINEL_TOKEN if leak else "")),
+            tcp_probe=lambda h, p, t: (True, "connected") if p in (8080, 8443, 2222) else (False, "refused"),
+            ssh_banner=lambda *_: b"SSH-2.0-test",
+            tls_probe=_make_good_tls_probe(der),
+            http_requester=request,
+            external_egress_control=lambda: (True, "HTTP 200"),
+        )
+        ctx.auth_request_id = "stale-from-previous-run"
+        with patch.object(checks_http.time, "sleep") as sleep:
+            results = aegis_audit.run_checks(aegis_audit.build_default_registry(), ctx)
+        self.assertEqual(len(results), 34)
+        self.assertNotIn(SENTINEL_TOKEN, repr(results))
+        if responses and "burst_1" not in responses:
+            sleep.assert_called_once_with(22)
+        else:
+            sleep.assert_not_called()
+        return {r.id: r for r in results}, calls, ctx
+
+    def test_control_and_transient_throttle(self):
+        for label in (None, "health", "items_wrong_token"):
+            with self.subTest(label=label):
+                results, calls, ctx = self.run_fixture({label: [429]} if label else {})
+                self.assertTrue(all(r.status == "pass" for r in results.values()))
+                self.assertEqual(calls["health"], 2 if label == "health" else 1)
+                self.assertEqual(calls["items_wrong_token"], 2 if label == "items_wrong_token" else 1)
+                self.assertEqual(calls["items_auth"], 1)
+                self.assertEqual(ctx.auth_request_id, "req-auth-001")
+
+    def test_persistent_throttling_by_label(self):
+        for label, check in (
+            ("health", "HTTP-04"), ("unknown_api_route", "HTTP-05"),
+            ("items_unauth", "HTTP-06"), ("items_wrong_token", "HTTP-06"),
+            ("items_auth", "HTTP-06"), ("burst_1", "HTTP-08"),
+            ("method:TRACE", "HTTP-04"), ("body_limit_1m", "HTTP-07"),
+        ):
+            with self.subTest(label=label):
+                results, calls, ctx = self.run_fixture({label: [429, 429]})
+                skips = {check}
+                if label == "health":
+                    skips.update({"HTTP-05", "HTTP-06", "HTTP-07", "HTTP-08"})
+                    self.assertEqual(calls["unknown_api_route"] + calls["burst_1"], 0)
+                if "HTTP-06" in skips:
+                    skips.add("LOG-02")
+                    self.assertFalse(ctx.auth_request_id)
+                    if label != "items_auth":
+                        self.assertEqual(calls["items_auth"], 0)
+                    if label in ("health", "items_unauth"):
+                        self.assertEqual(calls["items_wrong_token"], 0)
+                    if label == "health":
+                        self.assertEqual(calls["items_unauth"], 0)
+                self.assertEqual(calls[label], 1 if label == "burst_1" else 2)
+                for cid, result in results.items():
+                    self.assertEqual(result.status, "skip" if cid in skips else "pass", cid)
+                    if cid in skips and cid != "LOG-02":
+                        self.assertIn(label, result.evidence)
+                        self.assertIn("429", result.evidence)
+
+    def test_shared_wait_budget_and_independent_failures(self):
+        results, calls, ctx = self.run_fixture({
+            "health": [429], "method:TRACE": [429], "method:PUT": [200],
+            "unknown_api_route": [429], "items_wrong_token": [429],
+        }, leak=True)
+        self.assertEqual(results["HTTP-04"].status, "fail")
+        self.assertEqual(results["HTTP-05"].status, "skip")
+        self.assertEqual(results["HTTP-06"].status, "skip")
+        self.assertEqual(results["LOG-02"].status, "fail")
+        self.assertFalse(ctx.auth_request_id)
+        self.assertEqual(calls["unknown_api_route"], 1)
+        self.assertEqual(calls["items_wrong_token"], 1)
+        self.assertEqual(calls["items_auth"], 0)
+
+    def test_wrong_token_accepted_after_retry_and_ambiguous_post(self):
+        for responses, error in (({"items_wrong_token": [429, 201]}, None), ({}, "timeout")):
+            with self.subTest(error=error):
+                results, calls, ctx = self.run_fixture(responses, auth_error=error)
+                self.assertEqual(results["HTTP-06"].status, "fail")
+                self.assertEqual(results["LOG-02"].status, "skip")
+                self.assertEqual(calls["items_auth"], 1 if error else 0)
+                self.assertFalse(ctx.auth_request_id)
 
 
 class EndToEndAndCliTests(unittest.TestCase):
