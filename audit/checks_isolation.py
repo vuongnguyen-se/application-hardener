@@ -59,11 +59,14 @@ def default_external_egress_control() -> tuple[bool, str]:
 
 
 def _check_internal_health(ctx: AuditContext, container: str) -> tuple[str, str]:
+    if not container:
+        return "skip", "bastion omitted in baseline mode"
     state, _ = ctx.inspect_container(container)
-    if state in ("unavailable", "timeout", "missing", "stopped"):
+    if state in ("unavailable", "timeout", "missing", "stopped", "duplicate"):
         return "skip", f"container {container} {state}"
 
-    res = ctx.run_docker(["exec", container, "wget", "-S", "-T3", "-qO-", HEALTH_URL])
+    exec_target = ctx.resolved_container(container)
+    res = ctx.run_docker(["exec", exec_target, "wget", "-S", "-T3", "-qO-", HEALTH_URL])
     if res.error == "docker_missing":
         return "skip", "docker CLI unavailable"
     if res.error == "timeout":
@@ -129,13 +132,14 @@ def check_iso_01(ctx: AuditContext) -> tuple[str, str]:
 def check_iso_02(ctx: AuditContext) -> tuple[str, str]:
     container = ctx.config.app_container
     state, info = ctx.inspect_container(container)
-    if state in ("unavailable", "timeout", "missing", "stopped"):
+    if state in ("unavailable", "timeout", "missing", "stopped", "duplicate"):
         return "skip", f"container {container} {state}"
 
     net_status, net_detail = _app_networks_internal(ctx, info)
     if net_status == "no":
         return "fail", net_detail
-    res = ctx.run_docker(["exec", container, "node", "--input-type=module", "-e", EGRESS_PROBE_JS])
+    exec_target = ctx.resolved_container(container)
+    res = ctx.run_docker(["exec", exec_target, "node", "--input-type=module", "-e", EGRESS_PROBE_JS])
     if res.error == "docker_missing":
         return "skip", "docker CLI unavailable"
     if res.error == "timeout":
