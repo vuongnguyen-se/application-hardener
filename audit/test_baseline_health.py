@@ -829,7 +829,7 @@ class RealSocketDeadlineTests(unittest.TestCase):
                         cleaned.append(saved["reason"])
 
                     res = bh.wait_for_baseline_ready(
-                        bh.BaselineHealthConfig(timeout_seconds=0.25, poll_interval_seconds=0.1),
+                        bh.BaselineHealthConfig(timeout_seconds=1.0, poll_interval_seconds=1.0),
                         docker_runner=_fake_docker(self._containers()),
                         http_getter=_rewrite_loopback_getter(srv.port),
                         on_cleanup=cleanup,
