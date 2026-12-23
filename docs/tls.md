@@ -11,8 +11,8 @@ overridden. `up` stops with an error if `EDGE_HTTPS_PORT` in `.env` is anything 
 ## Certificates
 
 `.\aegis.ps1 certs` (Linux/WSL: `make certs`) runs `pki/gen-certs.sh` inside `alpine:3.20`,
-so the host needs no openssl. `up` runs it automatically when `ca.crt`, `edge.crt` or
-`edge.key` is missing.
+so the host needs no openssl. `up` runs it automatically when `ca.crt`, `edge/edge.crt` or
+`edge/edge.key` is missing.
 
 What `gen-certs.sh` does depends on what is already in `pki/out/`:
 
@@ -21,6 +21,7 @@ What `gen-certs.sh` does depends on what is already in `pki/out/`:
 | Empty | Creates the CA and the leaf (first run) |
 | CA and leaf complete | Nothing; `--force` rotates the leaf and keeps the CA |
 | CA complete, leaf file missing | Issues a new leaf from the existing CA |
+| Leaf in the old place (`pki/out/edge.crt` and `edge.key`) | Moves both into `pki/out/edge/` once, unchanged |
 | CA incomplete (`ca.crt` or `ca.key` missing) | **Refuses, changes nothing**, exits 2 with recovery steps. A new CA would break every client that trusts the old `ca.crt`. Restore the file from backup, or replace the CA on purpose with `ROTATE_CA=1` (below). |
 
 Regression checks for these cases (runs on scratch copies, never touches `pki/out`):
@@ -33,10 +34,13 @@ docker run --rm -v "${PWD}\pki:/src:ro" alpine:3.20 sh -c "apk add -q openssl >/
 |---|---|---|
 | `ca.crt` | Lab root CA certificate. Give this to clients. | 10 years |
 | `ca.key` | CA private key, mode 600, root-only. Never leaves `pki/out/`. | 10 years |
-| `edge.crt` | Leaf + CA chain for `aegis.local`, `localhost`, `127.0.0.1` | 90 days |
-| `edge.key` | Leaf key, EC P-256, mode 600, owned by UID 101 (nginx) | 90 days |
+| `edge/edge.crt` | Leaf + CA chain for `aegis.local`, `localhost`, `127.0.0.1` | 90 days |
+| `edge/edge.key` | Leaf key, EC P-256, mode 600, owned by UID 101 (nginx) | 90 days |
 
-Compose mounts `pki/out` read-only at `/etc/nginx/pki` in the edge container.
+Compose mounts only `pki/out/edge` read-only at `/etc/nginx/pki` in the edge container. The CA
+key and the lab SSH key sit next to it in `pki/out` and are never visible to nginx (threat model
+F1: on Docker Desktop, bind-mounted files show as mode `0777`, so file permissions alone don't
+protect them).
 
 ## TLS policy
 
@@ -116,7 +120,7 @@ missing in roughly one run in three.
 Check the leaf (exit code 0 means more than 14 days left):
 
 ```powershell
-docker run --rm -v "${PWD}\pki\out:/pki:ro" alpine:3.20 sh -c "apk add -q openssl >/dev/null; openssl x509 -in /pki/edge.crt -noout -subject -enddate -checkend 1209600"
+docker run --rm -v "${PWD}\pki\out:/pki:ro" alpine:3.20 sh -c "apk add -q openssl >/dev/null; openssl x509 -in /pki/edge/edge.crt -noout -subject -enddate -checkend 1209600"
 ```
 
 Rotate the leaf (keeps the CA, so clients that trust `ca.crt` need no change), then reload

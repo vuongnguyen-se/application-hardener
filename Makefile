@@ -36,7 +36,7 @@ pki-dir:
 # Reissue the leaf when ca.crt, edge.crt or edge.key is missing; gen-certs.sh
 # stops with recovery steps instead of replacing an incomplete CA.
 pki-ready: pki-dir
-	@[ -f pki/out/ca.crt ] && [ -f pki/out/edge.crt ] && [ -f pki/out/edge.key ] || $(call gen_certs,)
+	@[ -f pki/out/ca.crt ] && [ -f pki/out/edge/edge.crt ] && [ -f pki/out/edge/edge.key ] || $(call gen_certs,)
 
 # Shared by up and restart: HTTPS port contract, then PKI, then SSH key files.
 prepare: check-https-port pki-ready keys

@@ -212,12 +212,12 @@ function Assert-HttpsPort {
     }
 }
 
-# The edge needs ca.crt, edge.crt and edge.key. If any is missing, gen-certs.sh
+# The edge needs ca.crt, edge/edge.crt and edge/edge.key. If any is missing, gen-certs.sh
 # reissues the leaf from an intact CA, or stops with recovery steps when the CA
 # itself is incomplete (it never replaces a CA silently).
 function Assert-Pki {
     $out = Join-Path $Root 'pki\out'
-    $missing = @('ca.crt', 'edge.crt', 'edge.key') | Where-Object { -not (Test-Path -LiteralPath (Join-Path $out $_)) }
+    $missing = @('ca.crt', 'edge\edge.crt', 'edge\edge.key') | Where-Object { -not (Test-Path -LiteralPath (Join-Path $out $_)) }
     if ($missing) {
         Write-Step ("PKI incomplete (missing: {0})" -f ($missing -join ', '))
         Invoke-Certs @()
