@@ -1,6 +1,6 @@
 ---
 title: "Phase 7: Observability, Threat Model & Runbook"
-status: todo
+status: in-progress
 ---
 
 # Phase 7: Observability, Threat Model & Runbook
@@ -119,7 +119,7 @@ banned IP, lost key, suspected compromise).
 - [ ] P7-03 `docs/ARCHITECTURE.md` with Mermaid + trust boundaries
 - [ ] P7-04 `docs/THREAT-MODEL.md` STRIDE -> control -> check ID
 - [ ] P7-05 `docs/RUNBOOK.md` with 8 executed procedures
-- [ ] P7-06 `docs/DECISIONS.md` ADRs
+- [x] P7-06 `docs/DECISIONS.md` ADRs
 - [ ] P7-07 `docs/DOCKER-UFW.md` gotcha + local proof
 - [ ] P7-08 `SECURITY.md` + `CONTRIBUTING.md`
 - [ ] P7-09 README final pass

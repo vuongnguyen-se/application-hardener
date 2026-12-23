@@ -129,7 +129,7 @@ P1 (A, everyone blocked)
 | [ ] | P7-03 | `docs/ARCHITECTURE.md` + Mermaid + trust boundaries | 1h | P6-08 | Renders clean, matches compose exactly | Mermaid render |
 | [ ] | P7-04 | `docs/THREAT-MODEL.md` STRIDE -> control -> check ID | 1h | P5-06 | Every control has check ID or "accepted" + residual risk | grep check IDs |
 | [ ] | P7-05 | `docs/RUNBOOK.md` with 8 **executed** procedures | 1.25h | P4-08, P6-06 | Real outputs pasted, no TBD | review |
-| [ ] | P7-06 | `docs/DECISIONS.md` ADRs | 0.5h | - | 8 decisions with consequences | review |
+| [x] | P7-06 | `docs/DECISIONS.md` ADRs | 0.5h | - | 8 decisions with consequences | review |
 | [ ] | P7-07 | `docs/DOCKER-UFW.md` gotcha + local proof | 0.5h | P6-06 | Explains `DOCKER-USER`, shows only-edge-publishes evidence | review |
 | [ ] | P7-08 | `SECURITY.md` + `CONTRIBUTING.md` | 0.25h | - | Ownership matrix, PR checklist, lab disclaimer | review |
 | [ ] | P7-09 | README final pass | 0.5h | P7-03...08 | 5-command quickstart works from clean clone | fresh clone test |
