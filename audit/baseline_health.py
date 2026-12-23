@@ -1,0 +1,386 @@
+"""Bounded readiness waiter and sanitized status snapshot for aegis-baseline (P6-02.3).
+
+Python standard library only. Keeps project matching scoped to Compose labels so
+hardened `aegis` containers are never confused with `aegis-baseline`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import http.client
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+from typing import Callable
+from urllib.parse import urlsplit
+
+BASELINE_PROJECT = "aegis-baseline"
+BASELINE_EDGE_SERVICE = "edge-baseline"
+BASELINE_APP_SERVICE = "app"
+BASELINE_MARKER = "BASELINE"
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+MAX_HTTP_BYTES = 65536
+
+
+@dataclass(frozen=True)
+class ExecResult:
+    returncode: int
+    stdout: str
+    stderr: str
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class HttpProbeResponse:
+    status: int
+    body_text: str
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class BaselineHealthConfig:
+    project: str = BASELINE_PROJECT
+    edge_service: str = BASELINE_EDGE_SERVICE
+    app_service: str = BASELINE_APP_SERVICE
+    edge_http_url: str = "http://127.0.0.1:8080"
+    marker: str = BASELINE_MARKER
+    timeout_seconds: float = 60.0
+    poll_interval_seconds: float = 1.0
+    http_timeout_seconds: float = 3.0
+    docker_timeout_seconds: float = 10.0
+
+    def __post_init__(self) -> None:
+        if not self.project or not self.edge_service or not self.app_service or not self.marker:
+            raise ValueError("project, services, and marker must be non-empty")
+        for name in (
+            "timeout_seconds",
+            "poll_interval_seconds",
+            "http_timeout_seconds",
+            "docker_timeout_seconds",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"{name} must be a finite positive number")
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be a finite positive number")
+        parsed = urlsplit(self.edge_http_url)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "http" or host not in LOOPBACK_HOSTS:
+            raise ValueError("edge_http_url must use http:// on a loopback host")
+
+
+@dataclass(frozen=True)
+class ReadinessResult:
+    ready: bool
+    reason: str
+    snapshot: dict[str, object]
+    cleanup_called: bool = False
+    cleanup_error: str | None = None
+    snapshot_error: str | None = None
+
+
+DockerRunner = Callable[[list[str], float], ExecResult]
+HttpGetter = Callable[[str, float], HttpProbeResponse]
+CleanupFn = Callable[[], None]
+
+
+def default_docker_runner(args: list[str], timeout: float) -> ExecResult:
+    try:
+        proc = subprocess.run(
+            ["docker", *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except FileNotFoundError:
+        return ExecResult(127, "", "", error="docker_missing")
+    except subprocess.TimeoutExpired:
+        return ExecResult(124, "", "", error="timeout")
+    except OSError as exc:
+        return ExecResult(1, "", type(exc).__name__, error="os_error")
+    return ExecResult(proc.returncode, proc.stdout, proc.stderr)
+
+
+def default_http_getter(url: str, timeout: float) -> HttpProbeResponse:
+    parsed = urlsplit(url)
+    host = parsed.hostname or "127.0.0.1"
+    connect_host = "127.0.0.1" if host.lower() == "localhost" else host
+    port = parsed.port or 80
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+
+    conn: http.client.HTTPConnection | None = None
+    try:
+        conn = http.client.HTTPConnection(connect_host, port=port, timeout=timeout)
+        conn.request("GET", path, headers={"Host": host, "Connection": "close"})
+        resp = conn.getresponse()
+        body = resp.read(MAX_HTTP_BYTES).decode("utf-8", errors="replace")
+        return HttpProbeResponse(resp.status, body)
+    except (TimeoutError, ConnectionRefusedError, OSError, http.client.HTTPException) as exc:
+        return HttpProbeResponse(0, "", error=type(exc).__name__)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
+def _extract_ports(info: dict[str, object]) -> list[str]:
+    net = info.get("NetworkSettings")
+    ports = net.get("Ports") if isinstance(net, dict) else None
+    if not isinstance(ports, dict):
+        return []
+    formatted: list[str] = []
+    for cport, bindings in ports.items():
+        if not isinstance(bindings, list):
+            continue
+        for item in bindings:
+            if not isinstance(item, dict):
+                continue
+            host_ip = str(item.get("HostIp", "")).strip() or "0.0.0.0"
+            host_port = str(item.get("HostPort", "")).strip()
+            if host_port:
+                formatted.append(f"{host_ip}:{host_port}->{cport}")
+    return sorted(formatted)
+
+
+def _sanitized_service_entry(info: dict[str, object]) -> dict[str, object]:
+    name = str(info.get("Name", "")).lstrip("/")
+    state_obj = info.get("State")
+    running = isinstance(state_obj, dict) and state_obj.get("Running") is True
+    status_raw = state_obj.get("Status") if isinstance(state_obj, dict) else None
+    state = str(status_raw) if isinstance(status_raw, str) and status_raw else ("running" if running else "unknown")
+    health_obj = state_obj.get("Health") if isinstance(state_obj, dict) else None
+    health = str(health_obj.get("Status")) if isinstance(health_obj, dict) and health_obj.get("Status") else "none"
+    return {
+        "name": name,
+        "state": state,
+        "health": health,
+        "ports": _extract_ports(info),
+    }
+
+
+def inspect_baseline_services(
+    config: BaselineHealthConfig,
+    docker_runner: DockerRunner,
+) -> tuple[dict[str, dict[str, object]], str | None]:
+    """Return (service_map, error) containing only sanitized metadata for config.project."""
+    listed = docker_runner(
+        ["ps", "-a", "--filter", f"label=com.docker.compose.project={config.project}", "--format", "{{.ID}}"],
+        config.docker_timeout_seconds,
+    )
+    if listed.error is not None:
+        return {}, f"docker ps failed ({listed.error})"
+    if listed.returncode != 0:
+        return {}, f"docker ps exited {listed.returncode}"
+
+    ids = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    if not ids:
+        return {}, f"no containers found for project {config.project}"
+
+    inspected = docker_runner(["inspect", *ids], config.docker_timeout_seconds)
+    if inspected.error is not None:
+        return {}, f"docker inspect failed ({inspected.error})"
+    if inspected.returncode != 0:
+        return {}, f"docker inspect exited {inspected.returncode}"
+
+    try:
+        items = json.loads(inspected.stdout)
+    except json.JSONDecodeError:
+        return {}, "docker inspect returned invalid JSON"
+    if not isinstance(items, list):
+        return {}, "docker inspect returned unexpected payload"
+
+    services: dict[str, dict[str, object]] = {}
+    for obj in items:
+        if not isinstance(obj, dict):
+            continue
+        cfg_obj = obj.get("Config")
+        labels = cfg_obj.get("Labels") if isinstance(cfg_obj, dict) else None
+        if not isinstance(labels, dict):
+            continue
+        if labels.get("com.docker.compose.project") != config.project:
+            continue
+        service = labels.get("com.docker.compose.service")
+        if not isinstance(service, str) or not service:
+            continue
+        if service in services:
+            return {}, f"duplicate container found for {config.project}/{service}"
+        services[service] = _sanitized_service_entry(obj)
+
+    return services, None
+
+
+def check_baseline_readiness(
+    config: BaselineHealthConfig,
+    docker_runner: DockerRunner = default_docker_runner,
+    http_getter: HttpGetter = default_http_getter,
+) -> tuple[bool, str, dict[str, object]]:
+    """Run one sanitized readiness probe against the baseline project."""
+    services, inspect_error = inspect_baseline_services(config, docker_runner)
+    baseline_marker_ok = False
+    app_health_ok = False
+    reason = ""
+
+    if inspect_error is not None:
+        reason = inspect_error
+    else:
+        for required in (config.edge_service, config.app_service):
+            entry = services.get(required)
+            if entry is None:
+                reason = f"missing service {required}"
+                break
+            if entry["state"] != "running" or entry["health"] != "healthy":
+                reason = f"{required} not ready (state={entry['state']}, health={entry['health']})"
+                break
+
+    if not reason:
+        base_url = config.edge_http_url.rstrip("/")
+        marker_resp = http_getter(f"{base_url}/", config.http_timeout_seconds)
+        if marker_resp.error is not None:
+            reason = f"baseline marker probe failed ({marker_resp.error})"
+        elif marker_resp.status != 200 or config.marker not in marker_resp.body_text:
+            reason = f"baseline marker missing on / (status={marker_resp.status})"
+        else:
+            baseline_marker_ok = True
+
+    if not reason:
+        base_url = config.edge_http_url.rstrip("/")
+        health_resp = http_getter(f"{base_url}/api/health", config.http_timeout_seconds)
+        if health_resp.error is not None:
+            reason = f"app health probe failed ({health_resp.error})"
+        elif health_resp.status != 200:
+            reason = f"app health returned status {health_resp.status}"
+        else:
+            try:
+                payload = json.loads(health_resp.body_text)
+            except json.JSONDecodeError:
+                payload = None
+            if isinstance(payload, dict) and payload.get("status") == "ok":
+                app_health_ok = True
+                reason = "ready"
+            else:
+                reason = "app health payload missing status=ok"
+
+    ready = inspect_error is None and reason == "ready" and baseline_marker_ok and app_health_ok
+    snapshot: dict[str, object] = {
+        "project": config.project,
+        "checked_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "services": {k: services[k] for k in sorted(services)},
+        "baseline_marker_ok": baseline_marker_ok,
+        "app_health_ok": app_health_ok,
+        "ready": ready,
+        "reason": reason,
+    }
+    return ready, reason, snapshot
+
+
+def write_snapshot(path: Path, snapshot: dict[str, object]) -> None:
+    """Atomically write the sanitized readiness snapshot JSON."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = json.dumps(snapshot, indent=2, ensure_ascii=False) + "\n"
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
+def wait_for_baseline_ready(
+    config: BaselineHealthConfig,
+    *,
+    docker_runner: DockerRunner = default_docker_runner,
+    http_getter: HttpGetter = default_http_getter,
+    on_cleanup: CleanupFn | None = None,
+    snapshot_path: Path | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
+    sleeper: Callable[[float], None] = time.sleep,
+) -> ReadinessResult:
+    """Poll until baseline is ready or timeout expires, persisting snapshot before cleanup."""
+    deadline = monotonic() + config.timeout_seconds
+    last_snapshot: dict[str, object] = {}
+    last_reason = f"timeout after {config.timeout_seconds}s"
+    ready = False
+    cleanup_called = False
+    cleanup_error: str | None = None
+    snapshot_error: str | None = None
+
+    try:
+        while True:
+            ready, last_reason, last_snapshot = check_baseline_readiness(
+                config,
+                docker_runner=docker_runner,
+                http_getter=http_getter,
+            )
+            if ready:
+                break
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                last_reason = f"timeout after {config.timeout_seconds}s: {last_reason}"
+                last_snapshot = {**last_snapshot, "ready": False, "reason": last_reason}
+                break
+            sleeper(min(config.poll_interval_seconds, remaining))
+    except Exception as exc:
+        ready = False
+        last_reason = f"readiness check error: {type(exc).__name__}"
+        if not last_snapshot:
+            last_snapshot = {
+                "project": config.project,
+                "checked_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "services": {},
+                "baseline_marker_ok": False,
+                "app_health_ok": False,
+                "ready": False,
+                "reason": last_reason,
+            }
+        else:
+            last_snapshot = {**last_snapshot, "ready": False, "reason": last_reason}
+    finally:
+        if snapshot_path is not None and last_snapshot:
+            try:
+                write_snapshot(snapshot_path, last_snapshot)
+            except OSError as exc:
+                snapshot_error = f"snapshot write failed: {type(exc).__name__}"
+        if not ready and on_cleanup is not None:
+            cleanup_called = True
+            try:
+                on_cleanup()
+            except Exception as exc:
+                cleanup_error = f"cleanup failed: {type(exc).__name__}"
+
+    return ReadinessResult(
+        ready=ready,
+        reason=last_reason,
+        snapshot=last_snapshot,
+        cleanup_called=cleanup_called,
+        cleanup_error=cleanup_error,
+        snapshot_error=snapshot_error,
+    )

@@ -1,0 +1,280 @@
+"""Unit tests for baseline readiness checks, bounded waiting, and snapshot hygiene (P6-02.3)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+AUDIT_DIR = REPO_ROOT / "audit"
+if str(AUDIT_DIR) not in sys.path:
+    sys.path.insert(0, str(AUDIT_DIR))
+
+import baseline_health as bh  # noqa: E402
+
+
+def _make_container(
+    container_id: str,
+    name: str,
+    project: str,
+    service: str,
+    *,
+    running: bool = True,
+    status: str = "running",
+    health: str = "healthy",
+    ports: dict[str, list[dict[str, str]]] | None = None,
+    env: list[str] | None = None,
+) -> dict[str, object]:
+    return {
+        "Id": container_id,
+        "Name": f"/{name}",
+        "Config": {
+            "Labels": {
+                "com.docker.compose.project": project,
+                "com.docker.compose.service": service,
+            },
+            "Env": env or [],
+        },
+        "State": {
+            "Running": running,
+            "Status": status,
+            "Health": {"Status": health},
+        },
+        "NetworkSettings": {"Ports": ports or {}},
+    }
+
+
+def _fake_docker(containers: list[dict[str, object]]):
+    def runner(args: list[str], timeout: float) -> bh.ExecResult:
+        if args[:2] == ["ps", "-a"]:
+            return bh.ExecResult(0, "\n".join(str(c["Id"]) for c in containers) + "\n", "")
+        if args[0] == "inspect":
+            wanted = set(args[1:])
+            matched = [c for c in containers if c["Id"] in wanted]
+            return bh.ExecResult(0, json.dumps(matched), "")
+        return bh.ExecResult(1, "", "unexpected command")
+
+    return runner
+
+
+class _FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class BaselineHealthTests(unittest.TestCase):
+    def test_config_rejects_invalid_bounds_and_non_loopback(self) -> None:
+        for bad_timeout in (0, -1, float("inf"), float("nan"), True):
+            with self.assertRaises(ValueError):
+                bh.BaselineHealthConfig(timeout_seconds=bad_timeout)  # type: ignore[arg-type]
+        for bad_poll in (0, -0.5, float("inf"), False):
+            with self.assertRaises(ValueError):
+                bh.BaselineHealthConfig(poll_interval_seconds=bad_poll)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            bh.BaselineHealthConfig(edge_http_url="http://example.com:8080")
+        with self.assertRaises(ValueError):
+            bh.BaselineHealthConfig(edge_http_url="https://127.0.0.1:8443")
+
+    def test_ready_snapshot_ignores_other_project_and_strips_env_secrets(self) -> None:
+        secret = "SUPER-FAKE-UNIT-TEST-TOKEN-VALUE"
+        containers = [
+            _make_container("h1", "aegis-app", "aegis", "app", health="unhealthy", env=[f"API_TOKEN={secret}"]),
+            _make_container(
+                "b1",
+                "aegis-baseline-edge",
+                "aegis-baseline",
+                "edge-baseline",
+                ports={"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]},
+            ),
+            _make_container(
+                "b2",
+                "aegis-baseline-app",
+                "aegis-baseline",
+                "app",
+                ports={"3080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "3001"}]},
+                env=[f"API_TOKEN={secret}"],
+            ),
+        ]
+
+        def http_get(url: str, timeout: float) -> bh.HttpProbeResponse:
+            if url.endswith("/api/health"):
+                return bh.HttpProbeResponse(200, '{"status":"ok"}')
+            return bh.HttpProbeResponse(200, "<h1>BASELINE - LAB ONLY</h1>")
+
+        cleaned = []
+        res = bh.wait_for_baseline_ready(
+            bh.BaselineHealthConfig(timeout_seconds=5, poll_interval_seconds=1),
+            docker_runner=_fake_docker(containers),
+            http_getter=http_get,
+            on_cleanup=lambda: cleaned.append(True),
+        )
+        self.assertTrue(res.ready)
+        self.assertEqual(res.reason, "ready")
+        self.assertFalse(res.cleanup_called)
+        self.assertEqual(cleaned, [])
+        self.assertEqual(set(res.snapshot["services"].keys()), {"edge-baseline", "app"})
+        self.assertEqual(res.snapshot["services"]["app"]["name"], "aegis-baseline-app")
+        self.assertNotIn(secret, json.dumps(res.snapshot))
+
+    def test_duplicate_service_container_fails_and_cleans_up(self) -> None:
+        containers = [
+            _make_container("b1", "aegis-baseline-edge", "aegis-baseline", "edge-baseline"),
+            _make_container("b2", "aegis-baseline-app-1", "aegis-baseline", "app"),
+            _make_container("b3", "aegis-baseline-app-2", "aegis-baseline", "app"),
+        ]
+        clock = _FakeClock()
+        cleaned = []
+        res = bh.wait_for_baseline_ready(
+            bh.BaselineHealthConfig(timeout_seconds=2, poll_interval_seconds=1),
+            docker_runner=_fake_docker(containers),
+            http_getter=lambda url, timeout: bh.HttpProbeResponse(200, "BASELINE"),
+            on_cleanup=lambda: cleaned.append(True),
+            monotonic=clock.monotonic,
+            sleeper=clock.sleep,
+        )
+        self.assertFalse(res.ready)
+        self.assertIn("duplicate container", res.reason)
+        self.assertTrue(res.cleanup_called)
+        self.assertEqual(len(cleaned), 1)
+
+    def test_unhealthy_service_times_out_saves_snapshot_before_cleanup(self) -> None:
+        containers = [
+            _make_container("b1", "aegis-baseline-edge", "aegis-baseline", "edge-baseline", health="healthy"),
+            _make_container("b2", "aegis-baseline-app", "aegis-baseline", "app", health="starting"),
+        ]
+        clock = _FakeClock()
+        order: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            snap_path = Path(tmp) / "baseline-status.json"
+
+            def cleanup() -> None:
+                self.assertTrue(snap_path.is_file(), "snapshot must be saved before cleanup")
+                saved = json.loads(snap_path.read_text(encoding="utf-8"))
+                self.assertFalse(saved["ready"])
+                self.assertEqual(saved["services"]["app"]["health"], "starting")
+                order.append("cleanup")
+
+            res = bh.wait_for_baseline_ready(
+                bh.BaselineHealthConfig(timeout_seconds=3, poll_interval_seconds=1),
+                docker_runner=_fake_docker(containers),
+                http_getter=lambda url, timeout: bh.HttpProbeResponse(200, "BASELINE"),
+                on_cleanup=cleanup,
+                snapshot_path=snap_path,
+                monotonic=clock.monotonic,
+                sleeper=clock.sleep,
+            )
+        self.assertFalse(res.ready)
+        self.assertTrue(res.reason.startswith("timeout after 3s:"))
+        self.assertIn("app not ready", res.reason)
+        self.assertEqual(clock.sleeps, [1, 1, 1])
+        self.assertTrue(res.cleanup_called)
+        self.assertIsNone(res.cleanup_error)
+        self.assertIsNone(res.snapshot_error)
+        self.assertEqual(order, ["cleanup"])
+
+    def test_missing_marker_or_failed_app_health_triggers_cleanup(self) -> None:
+        containers = [
+            _make_container("b1", "aegis-baseline-edge", "aegis-baseline", "edge-baseline"),
+            _make_container("b2", "aegis-baseline-app", "aegis-baseline", "app"),
+        ]
+        for label, getter, expected in (
+            (
+                "missing_marker",
+                lambda url, timeout: bh.HttpProbeResponse(200, "<h1>hardened page</h1>"),
+                "baseline marker missing",
+            ),
+            (
+                "app_health_502",
+                lambda url, timeout: bh.HttpProbeResponse(502, "bad gateway")
+                if url.endswith("/api/health")
+                else bh.HttpProbeResponse(200, "BASELINE"),
+                "app health returned status 502",
+            ),
+        ):
+            with self.subTest(label=label):
+                clock = _FakeClock()
+                cleaned = []
+                res = bh.wait_for_baseline_ready(
+                    bh.BaselineHealthConfig(timeout_seconds=1, poll_interval_seconds=1),
+                    docker_runner=_fake_docker(containers),
+                    http_getter=getter,
+                    on_cleanup=lambda: cleaned.append(True),
+                    monotonic=clock.monotonic,
+                    sleeper=clock.sleep,
+                )
+                self.assertFalse(res.ready)
+                self.assertIn(expected, res.reason)
+                self.assertTrue(res.cleanup_called)
+                self.assertEqual(len(cleaned), 1)
+
+    def test_cleanup_exception_preserves_original_reason(self) -> None:
+        containers = [
+            _make_container("b1", "aegis-baseline-edge", "aegis-baseline", "edge-baseline"),
+            _make_container("b2", "aegis-baseline-app", "aegis-baseline", "app", health="unhealthy"),
+        ]
+        clock = _FakeClock()
+
+        def failing_cleanup() -> None:
+            raise RuntimeError("compose down failed")
+
+        res = bh.wait_for_baseline_ready(
+            bh.BaselineHealthConfig(timeout_seconds=1, poll_interval_seconds=1),
+            docker_runner=_fake_docker(containers),
+            http_getter=lambda url, timeout: bh.HttpProbeResponse(200, "BASELINE"),
+            on_cleanup=failing_cleanup,
+            monotonic=clock.monotonic,
+            sleeper=clock.sleep,
+        )
+        self.assertFalse(res.ready)
+        self.assertIn("app not ready", res.reason)
+        self.assertTrue(res.cleanup_called)
+        self.assertEqual(res.cleanup_error, "cleanup failed: RuntimeError")
+
+    def test_recovers_before_timeout_without_cleanup(self) -> None:
+        starting = [
+            _make_container("b1", "aegis-baseline-edge", "aegis-baseline", "edge-baseline"),
+            _make_container("b2", "aegis-baseline-app", "aegis-baseline", "app", health="starting"),
+        ]
+        healthy = [
+            _make_container("b1", "aegis-baseline-edge", "aegis-baseline", "edge-baseline"),
+            _make_container("b2", "aegis-baseline-app", "aegis-baseline", "app", health="healthy"),
+        ]
+        calls = {"ps": 0}
+
+        def runner(args: list[str], timeout: float) -> bh.ExecResult:
+            if args[:2] == ["ps", "-a"]:
+                calls["ps"] += 1
+            pool = starting if calls["ps"] == 1 else healthy
+            return _fake_docker(pool)(args, timeout)
+
+        clock = _FakeClock()
+        cleaned = []
+        res = bh.wait_for_baseline_ready(
+            bh.BaselineHealthConfig(timeout_seconds=5, poll_interval_seconds=1),
+            docker_runner=runner,
+            http_getter=lambda url, timeout: bh.HttpProbeResponse(
+                200, '{"status":"ok"}' if url.endswith("/api/health") else "BASELINE"
+            ),
+            on_cleanup=lambda: cleaned.append(True),
+            monotonic=clock.monotonic,
+            sleeper=clock.sleep,
+        )
+        self.assertTrue(res.ready)
+        self.assertEqual(clock.sleeps, [1])
+        self.assertFalse(res.cleanup_called)
+        self.assertEqual(cleaned, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
