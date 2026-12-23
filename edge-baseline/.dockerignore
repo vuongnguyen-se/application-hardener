@@ -1,0 +1,7 @@
+# Explicit allowlist so real .env files, keys, or host junk never enter the build context.
+*
+!Dockerfile
+!nginx.conf
+!site/
+!site/index.html
+!site/env.fixture
