@@ -1,0 +1,792 @@
+#!/usr/bin/env python3
+"""Sequential Phase 6 runner for `baseline` and `evidence` workflows (P6-04..P6-07).
+
+Python standard library only. Coordinates:
+1. Strict preflight checks (lock, Docker, Compose, regular-file PKI, ports, leftovers).
+2. Disposable `BASELINE_API_TOKEN` generation (never logged or persisted).
+3. Isolated `aegis-baseline` startup, bounded readiness (`baseline_health`), leaf check,
+   and P5 `--mode baseline` audit (`before.json`/`before.md`).
+4. Guaranteed `finally` teardown and verification (zero containers/networks + port 3001 closed).
+5. Hardened restore (for standalone `baseline` only if originally running) or full hardened
+   startup + P5 `--mode hardened` audit + `compare.py` + atomic publish of all 5 artifacts.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Callable
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import aegis_audit as p5  # noqa: E402
+import baseline_health as bh  # noqa: E402
+import checks_net  # noqa: E402
+import compare  # noqa: E402
+
+BASELINE_PROJECT = bh.BASELINE_PROJECT
+HARDENED_PROJECT = "aegis"
+BASELINE_APP_PORT = 3001
+HARDENED_APP_INTERNAL_PORT = 3080
+FIXED_HTTPS_PORT = 8443
+LOCK_FILENAME = ".aegis-evidence.lock"
+PEM_BLOCK_RE = re.compile(r"-----BEGIN CERTIFICATE-----\s+(.*?)\s+-----END CERTIFICATE-----", re.S)
+
+
+@dataclass(frozen=True)
+class RunnerConfig:
+    repo_root: Path
+    reports_dir: Path | None = None
+    ready_timeout_seconds: float = 90.0
+    poll_interval_seconds: float = 1.0
+    command_timeout_seconds: float = 180.0
+    audit_timeout_seconds: float = 180.0
+    port_release_timeout_seconds: float = 20.0
+    python_exe: str = sys.executable
+
+    @property
+    def effective_reports_dir(self) -> Path:
+        return self.reports_dir if self.reports_dir is not None else (self.repo_root / "reports")
+
+
+@dataclass
+class RunnerDeps:
+    run_cmd: Callable[[list[str], dict[str, str], float], bh.ExecResult] = field(default=None)  # type: ignore[assignment]
+    tcp_probe: Callable[[str, int, float], tuple[bool, str]] = checks_net.default_tcp_probe
+    leaf_fingerprint: Callable[[str, int, float], tuple[str | None, str | None]] = field(default=None)  # type: ignore[assignment]
+    wait_baseline: Callable[..., bh.ReadinessResult] = bh.wait_for_baseline_ready
+    monotonic: Callable[[], float] = time.monotonic
+    sleeper: Callable[[float], None] = time.sleep
+    token_factory: Callable[[], str] = lambda: secrets.token_hex(32)
+
+    def __post_init__(self) -> None:
+        if self.run_cmd is None:
+            self.run_cmd = default_run_cmd
+        if self.leaf_fingerprint is None:
+            self.leaf_fingerprint = default_leaf_fingerprint
+
+
+def default_run_cmd(args: list[str], env: dict[str, str], timeout: float) -> bh.ExecResult:
+    try:
+        proc = subprocess.run(
+            args,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except FileNotFoundError:
+        return bh.ExecResult(127, "", "", error="missing_command")
+    except subprocess.TimeoutExpired:
+        return bh.ExecResult(124, "", "", error="timeout")
+    except OSError as exc:
+        return bh.ExecResult(1, "", type(exc).__name__, error="os_error")
+    return bh.ExecResult(proc.returncode, proc.stdout, proc.stderr)
+
+
+def default_leaf_fingerprint(host: str, port: int, timeout: float) -> tuple[str | None, str | None]:
+    """Read served leaf DER SHA-256 fingerprint (metadata-only, never used for TLS trust)."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as raw:
+            with ctx.wrap_socket(raw, server_hostname="localhost") as tls:
+                der = tls.getpeercert(binary_form=True)
+                if not der:
+                    return None, "empty leaf certificate"
+                return hashlib.sha256(der).hexdigest(), None
+    except (ssl.SSLError, TimeoutError, OSError) as exc:
+        return None, f"leaf probe failed ({type(exc).__name__})"
+
+
+def pem_cert_sha256(path: Path) -> str:
+    text = path.read_text(encoding="utf-8")
+    match = PEM_BLOCK_RE.search(text)
+    if not match:
+        raise ValueError("invalid PEM certificate")
+    der = base64.b64decode("".join(match.group(1).split()), validate=True)
+    return hashlib.sha256(der).hexdigest()
+
+
+def _sanitize(text: str, secrets_to_hide: list[str]) -> str:
+    cleaned = str(text)
+    for secret in secrets_to_hide:
+        if secret:
+            cleaned = cleaned.replace(secret, "[REDACTED]")
+    return p5.sanitize_evidence(cleaned, max_len=400)
+
+
+def _read_dotenv(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, raw_val = line.partition("=")
+        key = key.strip()
+        val = raw_val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        values[key] = val
+    return values
+
+
+def _valid_token(token: str) -> bool:
+    return (
+        len(token) >= 32
+        and not any(ch.isspace() for ch in token)
+        and token != "change-me-to-a-32-char-hex-token"
+    )
+
+
+def _list_project_resources(
+    deps: RunnerDeps,
+    env: dict[str, str],
+    project: str,
+    timeout: float,
+) -> tuple[list[str], list[str], str | None]:
+    ps = deps.run_cmd(
+        ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.Names}}"],
+        env,
+        timeout,
+    )
+    if ps.error is not None or ps.returncode != 0:
+        return [], [], f"docker ps failed ({ps.error or f'exit {ps.returncode}'})"
+    net = deps.run_cmd(
+        ["docker", "network", "ls", "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.Name}}"],
+        env,
+        timeout,
+    )
+    if net.error is not None or net.returncode != 0:
+        return [], [], f"docker network ls failed ({net.error or f'exit {net.returncode}'})"
+    containers = [line.strip() for line in ps.stdout.splitlines() if line.strip()]
+    networks = [line.strip() for line in net.stdout.splitlines() if line.strip()]
+    return containers, networks, None
+
+
+def _inspect_project_services(
+    deps: RunnerDeps,
+    env: dict[str, str],
+    project: str,
+    timeout: float,
+) -> tuple[dict[str, dict[str, object]], str | None]:
+    listed = deps.run_cmd(
+        ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.ID}}"],
+        env,
+        timeout,
+    )
+    if listed.error is not None or listed.returncode != 0:
+        return {}, f"docker ps failed ({listed.error or f'exit {listed.returncode}'})"
+    ids = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    if not ids:
+        return {}, None
+    insp = deps.run_cmd(["docker", "inspect", *ids], env, timeout)
+    if insp.error is not None or insp.returncode != 0:
+        return {}, f"docker inspect failed ({insp.error or f'exit {insp.returncode}'})"
+    try:
+        items = json.loads(insp.stdout)
+    except json.JSONDecodeError:
+        return {}, "docker inspect returned invalid JSON"
+    if not isinstance(items, list):
+        return {}, "docker inspect returned unexpected payload"
+    services: dict[str, dict[str, object]] = {}
+    for obj in items:
+        if not isinstance(obj, dict):
+            continue
+        cfg = obj.get("Config")
+        labels = cfg.get("Labels") if isinstance(cfg, dict) else None
+        if not isinstance(labels, dict) or labels.get("com.docker.compose.project") != project:
+            continue
+        svc = labels.get("com.docker.compose.service")
+        if not isinstance(svc, str) or not svc:
+            continue
+        if svc in services:
+            return {}, f"duplicate container for {project}/{svc}"
+        entry = bh._sanitized_service_entry(obj)
+        entry["image"] = str(obj.get("Image", ""))
+        services[svc] = entry
+    return services, None
+
+
+def _project_published_ports(services: dict[str, dict[str, object]]) -> set[int]:
+    ports: set[int] = set()
+    for entry in services.values():
+        raw_ports = entry.get("ports")
+        if not isinstance(raw_ports, list):
+            continue
+        for binding in raw_ports:
+            text = str(binding)
+            if "->" not in text:
+                continue
+            host_part = text.split("->", 1)[0]
+            host_port_str = host_part.rsplit(":", 1)[-1]
+            if host_port_str.isdigit():
+                ports.add(int(host_port_str))
+    return ports
+
+
+def _wait_ports_closed(
+    deps: RunnerDeps,
+    ports: tuple[int, ...],
+    timeout_seconds: float,
+    poll_interval_seconds: float,
+) -> tuple[bool, str]:
+    deadline = deps.monotonic() + timeout_seconds
+    while True:
+        still_open = [p for p in ports if deps.tcp_probe("127.0.0.1", p, 1.0)[0]]
+        if not still_open:
+            return True, "closed"
+        remaining = deadline - deps.monotonic()
+        if remaining <= 0:
+            return False, f"port(s) still open: {','.join(str(p) for p in still_open)}"
+        deps.sleeper(min(poll_interval_seconds, remaining))
+
+
+def _wait_hardened_ready(
+    cfg: RunnerConfig,
+    deps: RunnerDeps,
+    env: dict[str, str],
+    http_port: int,
+    ssh_port: int,
+) -> tuple[bool, str, dict[str, dict[str, object]]]:
+    deadline = deps.monotonic() + cfg.ready_timeout_seconds
+    expected_bindings = {
+        "edge": frozenset({f"127.0.0.1:{http_port}->8080/tcp", f"127.0.0.1:{FIXED_HTTPS_PORT}->8443/tcp"}),
+        "app": frozenset(),
+        "bastion": frozenset({f"127.0.0.1:{ssh_port}->22/tcp"}),
+    }
+    while True:
+        services, err = _inspect_project_services(deps, env, HARDENED_PROJECT, 15.0)
+        reason = ""
+        if err is not None:
+            reason = err
+        elif set(services.keys()) != set(expected_bindings.keys()):
+            missing = sorted(set(expected_bindings.keys()) - set(services.keys()))
+            extra = sorted(set(services.keys()) - set(expected_bindings.keys()))
+            reason = f"hardened service mismatch (missing={missing}, extra={extra})"
+        else:
+            for svc, exp_ports in expected_bindings.items():
+                entry = services[svc]
+                if entry.get("state") != "running" or entry.get("health") != "healthy":
+                    reason = f"hardened {svc} not ready (state={entry.get('state')}, health={entry.get('health')})"
+                    break
+                if entry.get("ports_error"):
+                    reason = f"hardened {svc} {entry['ports_error']}"
+                    break
+                actual = frozenset(str(p) for p in (entry.get("ports") or []))
+                if actual != exp_ports:
+                    reason = f"hardened {svc} port binding mismatch"
+                    break
+        if not reason:
+            return True, "ready", services
+        remaining = deadline - deps.monotonic()
+        if remaining <= 0:
+            return False, f"hardened readiness timeout: {reason}", services
+        deps.sleeper(min(cfg.poll_interval_seconds, remaining))
+
+
+def _atomic_publish(sources: list[tuple[Path, Path]]) -> tuple[bool, str | None]:
+    """Publish staged files into destination paths, rolling back on write failure."""
+    backups: dict[Path, bytes | None] = {}
+    written: list[Path] = []
+    try:
+        for _, dst in sources:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            backups[dst] = dst.read_bytes() if dst.is_file() else None
+        for src, dst in sources:
+            p5.atomic_write_text(dst, src.read_text(encoding="utf-8"))
+            written.append(dst)
+        return True, None
+    except OSError as exc:
+        for dst in reversed(written):
+            prev = backups.get(dst)
+            try:
+                if prev is None:
+                    dst.unlink(missing_ok=True)
+                else:
+                    p5.atomic_write_text(dst, prev.decode("utf-8"))
+            except OSError:
+                pass
+        return False, f"publish failed ({type(exc).__name__})"
+
+
+def _acquire_lock(reports_dir: Path) -> tuple[Path | None, str | None]:
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = reports_dir / LOCK_FILENAME
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return None, "another baseline/evidence run is already active (lock file present)"
+    except OSError as exc:
+        return None, f"cannot create run lock ({type(exc).__name__})"
+    try:
+        os.write(fd, f"pid={os.getpid()}\n".encode("ascii"))
+    finally:
+        os.close(fd)
+    return lock_path, None
+
+
+def _check_write_access(reports_dir: Path) -> str | None:
+    try:
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        probe = reports_dir / f".write-probe-{os.getpid()}-{secrets.token_hex(4)}"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return None
+    except OSError as exc:
+        return f"reports directory is not writable ({type(exc).__name__})"
+
+
+def _git_sha(deps: RunnerDeps, repo_root: Path, env: dict[str, str]) -> str:
+    res = deps.run_cmd(["git", "-C", str(repo_root), "rev-parse", "HEAD"], env, 10.0)
+    if res.error is None and res.returncode == 0 and res.stdout.strip():
+        return res.stdout.strip()
+    return "unknown"
+
+
+def _cleanup_baseline(
+    cfg: RunnerConfig,
+    deps: RunnerDeps,
+    baseline_env: dict[str, str],
+) -> tuple[bool, str | None]:
+    compose_file = cfg.repo_root / "compose.baseline.yaml"
+    down = deps.run_cmd(
+        ["docker", "compose", "-p", BASELINE_PROJECT, "-f", str(compose_file), "down", "--remove-orphans"],
+        baseline_env,
+        cfg.command_timeout_seconds,
+    )
+    errors: list[str] = []
+    if down.error is not None or down.returncode != 0:
+        errors.append(f"baseline compose down failed ({down.error or f'exit {down.returncode}'})")
+
+    containers, networks, list_err = _list_project_resources(deps, baseline_env, BASELINE_PROJECT, 15.0)
+    if list_err is not None:
+        errors.append(f"cleanup verification failed ({list_err})")
+    else:
+        if containers:
+            errors.append(f"baseline container(s) still present: {','.join(containers)}")
+        if networks:
+            errors.append(f"baseline network(s) still present: {','.join(networks)}")
+
+    closed, port_reason = _wait_ports_closed(
+        deps, (BASELINE_APP_PORT,), cfg.port_release_timeout_seconds, cfg.poll_interval_seconds
+    )
+    if not closed:
+        errors.append(f"baseline port release check failed ({port_reason})")
+
+    if errors:
+        return False, "; ".join(errors)
+    return True, None
+
+
+def run_workflow(
+    mode: str,
+    cfg: RunnerConfig,
+    deps: RunnerDeps | None = None,
+    *,
+    base_env: dict[str, str] | None = None,
+) -> tuple[int, str]:
+    """Execute 'baseline' or 'evidence'. Returns (exit_code, sanitized_message)."""
+    if mode not in ("baseline", "evidence"):
+        return 2, "invalid runner mode (expected: baseline, evidence)"
+
+    active_deps = deps or RunnerDeps()
+    env = dict(os.environ if base_env is None else base_env)
+    reports_dir = cfg.effective_reports_dir
+    secrets_list: list[str] = []
+    lock_path: Path | None = None
+    stage_dir: Path | None = None
+
+    def fail(code: int, message: str) -> tuple[int, str]:
+        return code, _sanitize(message, secrets_list)
+
+    write_err = _check_write_access(reports_dir)
+    if write_err is not None:
+        return fail(2, write_err)
+
+    lock_path, lock_err = _acquire_lock(reports_dir)
+    if lock_err is not None:
+        return fail(2, lock_err)
+
+    try:
+        # --- Preflight (zero state mutation) ---
+        docker_info = active_deps.run_cmd(["docker", "info"], env, 15.0)
+        if docker_info.error is not None or docker_info.returncode != 0:
+            return fail(2, f"Docker unavailable ({docker_info.error or f'exit {docker_info.returncode}'})")
+
+        compose_ver = active_deps.run_cmd(["docker", "compose", "version"], env, 15.0)
+        if compose_ver.error is not None or compose_ver.returncode != 0:
+            return fail(2, f"Docker Compose unavailable ({compose_ver.error or f'exit {compose_ver.returncode}'})")
+
+        required_repo_files = (
+            cfg.repo_root / "compose.yaml",
+            cfg.repo_root / "compose.baseline.yaml",
+            cfg.repo_root / "edge-baseline" / "Dockerfile",
+            cfg.repo_root / "edge-baseline" / "nginx.conf",
+        )
+        for req_file in required_repo_files:
+            if not req_file.is_file():
+                return fail(2, f"required file missing: {req_file.name}")
+
+        env_file = cfg.repo_root / ".env"
+        if not env_file.is_file():
+            return fail(2, ".env not found (copy .env.example to .env and configure API_TOKEN)")
+        dotenv = _read_dotenv(env_file)
+        hardened_token = env.get("API_TOKEN") or dotenv.get("API_TOKEN", "")
+        if not _valid_token(hardened_token):
+            return fail(2, "invalid hardened API_TOKEN (must be >= 32 chars, no whitespace, not placeholder)")
+        secrets_list.append(hardened_token)
+
+        https_override = env.get("EDGE_HTTPS_PORT") or dotenv.get("EDGE_HTTPS_PORT", str(FIXED_HTTPS_PORT))
+        if https_override != str(FIXED_HTTPS_PORT):
+            return fail(2, "EDGE_HTTPS_PORT must be 8443")
+
+        try:
+            http_port = int(env.get("EDGE_HTTP_PORT") or dotenv.get("EDGE_HTTP_PORT", "8080"))
+            ssh_port = int(env.get("BASTION_SSH_PORT") or dotenv.get("BASTION_SSH_PORT", "2222"))
+        except ValueError:
+            return fail(2, "EDGE_HTTP_PORT and BASTION_SSH_PORT must be integers")
+        if http_port != 8080:
+            return fail(2, "baseline lab requires EDGE_HTTP_PORT=8080")
+
+        # Require regular files (never directories) before Compose runs create_host_path mounts.
+        pki_dir = cfg.repo_root / "pki" / "out"
+        required_pki = ["ca.crt", "edge.crt", "edge.key"]
+        if mode == "evidence":
+            required_pki.append("authorized_keys")
+        for name in required_pki:
+            pki_file = pki_dir / name
+            if not pki_file.is_file():
+                return fail(2, f"PKI file missing or not a regular file: pki/out/{name}")
+
+        try:
+            expected_leaf_sha = pem_cert_sha256(pki_dir / "edge.crt")
+        except (OSError, ValueError):
+            return fail(2, "unable to parse pki/out/edge.crt")
+
+        # Detect leftovers from a previously killed baseline run.
+        left_containers, left_networks, left_err = _list_project_resources(active_deps, env, BASELINE_PROJECT, 15.0)
+        if left_err is not None:
+            return fail(2, f"preflight baseline check failed ({left_err})")
+        if left_containers or left_networks:
+            return fail(
+                2,
+                f"leftover {BASELINE_PROJECT} resources detected "
+                f"(containers={left_containers}, networks={left_networks}); verify and clean before retrying",
+            )
+
+        app_open, _ = active_deps.tcp_probe("127.0.0.1", BASELINE_APP_PORT, 1.5)
+        if app_open:
+            return fail(2, f"port {BASELINE_APP_PORT} is already in use; stop owner before running baseline")
+
+        hardened_services, h_err = _inspect_project_services(active_deps, env, HARDENED_PROJECT, 15.0)
+        if h_err is not None:
+            return fail(2, f"preflight hardened check failed ({h_err})")
+        hardened_was_running = any(s.get("state") == "running" for s in hardened_services.values())
+        hardened_ports = _project_published_ports(hardened_services)
+
+        for port in (http_port, FIXED_HTTPS_PORT):
+            is_open, _ = active_deps.tcp_probe("127.0.0.1", port, 1.5)
+            if is_open and port not in hardened_ports:
+                return fail(2, f"port {port} is occupied by a process outside project {HARDENED_PROJECT}")
+        if not hardened_was_running:
+            ssh_open, _ = active_deps.tcp_probe("127.0.0.1", ssh_port, 1.5)
+            if ssh_open:
+                return fail(2, f"port {ssh_port} is occupied by a process outside project {HARDENED_PROJECT}")
+
+        baseline_token = active_deps.token_factory()
+        if not _valid_token(baseline_token) or baseline_token == hardened_token:
+            return fail(2, "generated BASELINE_API_TOKEN is invalid or collides with hardened API_TOKEN")
+        secrets_list.append(baseline_token)
+
+        # --- Isolated staging directory ---
+        run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(4)
+        stage_dir = Path(tempfile.mkdtemp(prefix=f"aegis-{mode}-{run_id}-"))
+        git_sha = _git_sha(active_deps, cfg.repo_root, env)
+
+        baseline_env = {k: v for k, v in env.items() if k != "API_TOKEN"}
+        baseline_env["BASELINE_API_TOKEN"] = baseline_token
+        baseline_audit_env = {k: v for k, v in env.items() if k != "BASELINE_API_TOKEN"}
+        baseline_audit_env["API_TOKEN"] = baseline_token
+        hardened_env = {k: v for k, v in env.items() if k != "BASELINE_API_TOKEN"}
+        hardened_env["API_TOKEN"] = hardened_token
+
+        hardened_compose = cfg.repo_root / "compose.yaml"
+        baseline_compose = cfg.repo_root / "compose.baseline.yaml"
+        audit_script = cfg.repo_root / "audit" / "aegis_audit.py"
+        before_json = stage_dir / "before.json"
+        before_md = stage_dir / "before.md"
+        after_json = stage_dir / "after.json"
+        after_md = stage_dir / "after.md"
+        score_md = stage_dir / "score.md"
+        receipt_path = stage_dir / "run.json"
+
+        # Stop hardened stack only after confirming ownership.
+        if hardened_was_running:
+            stop_res = active_deps.run_cmd(
+                ["docker", "compose", "-f", str(hardened_compose), "down"],
+                hardened_env,
+                cfg.command_timeout_seconds,
+            )
+            if stop_res.error is not None or stop_res.returncode != 0:
+                return fail(2, f"failed to stop hardened stack ({stop_res.error or f'exit {stop_res.returncode}'})")
+            released, rel_reason = _wait_ports_closed(
+                active_deps,
+                (http_port, FIXED_HTTPS_PORT),
+                cfg.port_release_timeout_seconds,
+                cfg.poll_interval_seconds,
+            )
+            if not released:
+                return fail(2, f"hardened ports not released before baseline ({rel_reason})")
+
+        # --- Baseline section with guaranteed finally cleanup ---
+        baseline_started = False
+        baseline_ok = False
+        baseline_error = ""
+        baseline_exit_code = 2
+        baseline_leaf_sha = ""
+        baseline_app_image = ""
+        cleanup_ok = True
+        cleanup_error: str | None = None
+
+        try:
+            baseline_started = True
+            up_res = active_deps.run_cmd(
+                ["docker", "compose", "-p", BASELINE_PROJECT, "-f", str(baseline_compose), "up", "-d", "--build"],
+                baseline_env,
+                cfg.command_timeout_seconds,
+            )
+            if up_res.error is not None or up_res.returncode != 0:
+                baseline_error = f"baseline compose up failed ({up_res.error or f'exit {up_res.returncode}'})"
+            else:
+                health_cfg = bh.BaselineHealthConfig(
+                    timeout_seconds=cfg.ready_timeout_seconds,
+                    poll_interval_seconds=cfg.poll_interval_seconds,
+                )
+                ready_res = active_deps.wait_baseline(
+                    health_cfg,
+                    snapshot_path=stage_dir / "baseline-status.json",
+                )
+                if not ready_res.ready:
+                    baseline_error = f"baseline not ready ({ready_res.reason})"
+                else:
+                    baseline_app_image = ""
+                    b_services, b_err = _inspect_project_services(active_deps, baseline_env, BASELINE_PROJECT, 15.0)
+                    if b_err is not None or "app" not in b_services:
+                        baseline_error = f"unable to inspect baseline app identity ({b_err or 'missing app'})"
+                    else:
+                        baseline_app_image = str(b_services["app"].get("image", ""))
+                        served_leaf, leaf_err = active_deps.leaf_fingerprint("127.0.0.1", FIXED_HTTPS_PORT, 5.0)
+                        if leaf_err is not None or served_leaf != expected_leaf_sha:
+                            baseline_error = f"baseline leaf certificate mismatch ({leaf_err or 'fingerprint differs from pki/out/edge.crt'})"
+                        else:
+                            baseline_leaf_sha = served_leaf
+                            audit_res = active_deps.run_cmd(
+                                [
+                                    cfg.python_exe,
+                                    str(audit_script),
+                                    "--mode",
+                                    "baseline",
+                                    "--insecure",
+                                    "--ca",
+                                    str(pki_dir / "ca.crt"),
+                                    "--out",
+                                    str(before_json),
+                                    "--md",
+                                    str(before_md),
+                                ],
+                                baseline_audit_env,
+                                cfg.audit_timeout_seconds,
+                            )
+                            if audit_res.error is not None:
+                                baseline_error = f"baseline audit failed ({audit_res.error})"
+                            elif audit_res.returncode == 2:
+                                baseline_error = "baseline audit exited 2 (configuration or runtime error)"
+                            elif audit_res.returncode == 0:
+                                baseline_exit_code = 1
+                                baseline_error = "baseline audit unexpectedly returned PASS (exit 0)"
+                            elif audit_res.returncode != 1:
+                                baseline_error = f"baseline audit returned unexpected exit {audit_res.returncode}"
+                            elif not before_json.is_file() or not before_md.is_file():
+                                baseline_error = "baseline audit did not write both before.json and before.md"
+                            else:
+                                try:
+                                    parsed_before = compare.load_json_strict(before_json.read_bytes())
+                                    compare.validate_report(parsed_before, "baseline")
+                                    baseline_ok = True
+                                except (OSError, compare.InvalidPair) as exc:
+                                    baseline_exit_code = 1
+                                    baseline_error = f"baseline report validation failed ({exc})"
+        except Exception as exc:
+            baseline_error = f"baseline phase error ({type(exc).__name__})"
+        finally:
+            if baseline_started:
+                cleanup_ok, cleanup_error = _cleanup_baseline(cfg, active_deps, baseline_env)
+
+        if not cleanup_ok:
+            if baseline_error:
+                return fail(2, f"{baseline_error}; CLEANUP FAILED: {cleanup_error}")
+            return fail(2, f"CLEANUP FAILED: {cleanup_error}")
+
+        # --- Standalone baseline mode ---
+        if mode == "baseline":
+            restore_error: str | None = None
+            if hardened_was_running:
+                rest = active_deps.run_cmd(
+                    ["docker", "compose", "-f", str(hardened_compose), "up", "-d"],
+                    hardened_env,
+                    cfg.command_timeout_seconds,
+                )
+                if rest.error is not None or rest.returncode != 0:
+                    restore_error = f"hardened restore failed ({rest.error or f'exit {rest.returncode}'})"
+
+            if not baseline_ok:
+                combined = f"{baseline_error}; {restore_error}" if restore_error else baseline_error
+                return fail(baseline_exit_code, combined)
+            if restore_error is not None:
+                return fail(2, restore_error)
+
+            pub_ok, pub_err = _atomic_publish([
+                (before_json, reports_dir / "before.json"),
+                (before_md, reports_dir / "before.md"),
+            ])
+            if not pub_ok:
+                return fail(2, pub_err or "failed to publish baseline reports")
+            return fail(0, f"baseline captured (run_id={run_id}, git_sha={git_sha[:7]}, verdict=FAIL as expected, cleanup=verified)")
+
+        # --- Full evidence mode: requires valid baseline and clean teardown ---
+        if not baseline_ok:
+            return fail(baseline_exit_code, baseline_error)
+
+        up_hard = active_deps.run_cmd(
+            ["docker", "compose", "-f", str(hardened_compose), "up", "-d", "--build"],
+            hardened_env,
+            cfg.command_timeout_seconds,
+        )
+        if up_hard.error is not None or up_hard.returncode != 0:
+            return fail(2, f"hardened compose up failed ({up_hard.error or f'exit {up_hard.returncode}'})")
+
+        hard_ok, hard_reason, hard_services = _wait_hardened_ready(
+            cfg, active_deps, hardened_env, http_port, ssh_port
+        )
+        if not hard_ok:
+            return fail(2, hard_reason)
+
+        hardened_leaf, leaf_err = active_deps.leaf_fingerprint("127.0.0.1", FIXED_HTTPS_PORT, 5.0)
+        if leaf_err is not None or hardened_leaf != baseline_leaf_sha:
+            return fail(2, f"hardened leaf certificate mismatch ({leaf_err or 'differs from baseline leaf'})")
+
+        hardened_app_image = str(hard_services.get("app", {}).get("image", ""))
+        audit_hard = active_deps.run_cmd(
+            [
+                cfg.python_exe,
+                str(audit_script),
+                "--mode",
+                "hardened",
+                "--ca",
+                str(pki_dir / "ca.crt"),
+                "--out",
+                str(after_json),
+                "--md",
+                str(after_md),
+            ],
+            hardened_env,
+            cfg.audit_timeout_seconds,
+        )
+        if audit_hard.error is not None:
+            return fail(2, f"hardened audit failed ({audit_hard.error})")
+        if audit_hard.returncode == 2:
+            return fail(2, "hardened audit exited 2 (configuration or runtime error)")
+        if audit_hard.returncode != 0:
+            return fail(1, f"hardened audit returned exit {audit_hard.returncode} (expected PASS / exit 0)")
+        if not after_json.is_file() or not after_md.is_file():
+            return fail(2, "hardened audit did not write both after.json and after.md")
+
+        try:
+            parsed_after = compare.load_json_strict(after_json.read_bytes())
+            compare.validate_report(parsed_after, "hardened")
+        except (OSError, compare.InvalidPair) as exc:
+            return fail(1, f"hardened report validation failed ({exc})")
+
+        receipt = {
+            "run_id": run_id,
+            "started_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "git_sha": git_sha,
+            "leaf_cert_sha256": baseline_leaf_sha,
+            "baseline_app_image": baseline_app_image,
+            "hardened_app_image": hardened_app_image,
+            "before.json": hashlib.sha256(before_json.read_bytes()).hexdigest(),
+            "after.json": hashlib.sha256(after_json.read_bytes()).hexdigest(),
+        }
+        p5.atomic_write_text(receipt_path, json.dumps(receipt, indent=2) + "\n")
+
+        cmp_rc = compare.main([str(stage_dir), "--out", str(score_md)])
+        if cmp_rc != 0:
+            return fail(cmp_rc, f"compare.py failed (exit {cmp_rc}); previous reports preserved")
+
+        pub_ok, pub_err = _atomic_publish([
+            (before_json, reports_dir / "before.json"),
+            (before_md, reports_dir / "before.md"),
+            (after_json, reports_dir / "after.json"),
+            (after_md, reports_dir / "after.md"),
+            (score_md, reports_dir / "score.md"),
+        ])
+        if not pub_ok:
+            return fail(2, pub_err or "failed to publish evidence artifacts")
+
+        return fail(0, f"evidence captured and compared (run_id={run_id}, git_sha={git_sha[:7]}, all 5 artifacts published)")
+    finally:
+        if stage_dir is not None:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+        if lock_path is not None:
+            try:
+                lock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="evidence_runner.py",
+        description="Aegis Phase 6 baseline/evidence orchestration runner.",
+    )
+    parser.add_argument("mode", choices=("baseline", "evidence"), help="Workflow to run.")
+    parser.add_argument("--ready-timeout", type=float, default=90.0, help="Readiness timeout in seconds.")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        args = build_parser().parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+    repo_root = Path(__file__).resolve().parent.parent
+    cfg = RunnerConfig(repo_root=repo_root, ready_timeout_seconds=max(1.0, float(args.ready_timeout)))
+    code, message = run_workflow(args.mode, cfg)
+    stream = sys.stdout if code == 0 else sys.stderr
+    print(message, file=stream)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

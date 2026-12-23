@@ -1,0 +1,341 @@
+"""Unit and negative-matrix tests for audit/evidence_runner.py (P6-04..P6-06, P6-07.3)."""
+
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+AUDIT_DIR = REPO_ROOT / "audit"
+if str(AUDIT_DIR) not in sys.path:
+    sys.path.insert(0, str(AUDIT_DIR))
+
+import aegis_audit as p5  # noqa: E402
+import baseline_health as bh  # noqa: E402
+import compare  # noqa: E402
+import evidence_runner as er  # noqa: E402
+
+HARDENED_FAKE_TOKEN = "h" * 40
+BASELINE_FAKE_TOKEN = "b" * 40
+FAKE_CERT_DER = b"fake-public-leaf-der-bytes-for-unit-test"
+FAKE_CERT_PEM = (
+    "-----BEGIN CERTIFICATE-----\n"
+    + base64.b64encode(FAKE_CERT_DER).decode("ascii")
+    + "\n-----END CERTIFICATE-----\n"
+)
+FAKE_LEAF_SHA = __import__("hashlib").sha256(FAKE_CERT_DER).hexdigest()
+
+
+def _report_json(mode: str, *, lost: int = 38, changes: dict[str, str] | None = None, ts: str = "2026-12-23T00:00:00Z") -> str:
+    failed = set(compare.REQUIRED_BASELINE_FAIL_IDS) | {"NET-01", "TLS-03", "HDR-03", "HDR-04"}
+    if lost == 38:
+        failed.add("HDR-06")
+    overrides = changes or {}
+    rows = []
+    for cid, chk in compare.CATALOG.items():
+        st = "fail" if mode == "baseline" and cid in failed else "pass"
+        rows.append(p5.CheckResult(cid, chk.title, chk.category, chk.severity, overrides.get(cid, st), "synthetic"))
+    return json.dumps(p5.build_report(p5.AuditConfig(mode=mode), rows, ts), indent=2) + "\n"
+
+
+def _make_repo(tmp: Path, *, with_pki: bool = True, pki_is_dir: bool = False) -> Path:
+    for rel in ("compose.yaml", "compose.baseline.yaml", "edge-baseline/Dockerfile", "edge-baseline/nginx.conf"):
+        target = tmp / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("# stub\n", encoding="utf-8")
+    (tmp / ".env").write_text(f"API_TOKEN={HARDENED_FAKE_TOKEN}\n", encoding="utf-8")
+    if with_pki:
+        pki = tmp / "pki" / "out"
+        pki.mkdir(parents=True, exist_ok=True)
+        if pki_is_dir:
+            (pki / "edge.crt").mkdir()
+        else:
+            (pki / "ca.crt").write_text(FAKE_CERT_PEM, encoding="utf-8")
+            (pki / "edge.crt").write_text(FAKE_CERT_PEM, encoding="utf-8")
+            (pki / "edge.key").write_text("fake-key", encoding="utf-8")
+            (pki / "authorized_keys").write_text("ssh-ed25519 AAAA fake\n", encoding="utf-8")
+    reports = tmp / "reports"
+    reports.mkdir(exist_ok=True)
+    for name in ("before.json", "before.md", "after.json", "after.md", "score.md"):
+        (reports / name).write_text("previous-good", encoding="utf-8")
+    return tmp
+
+
+def _inspect_payload(project: str, services: list[tuple[str, str, dict[str, list[dict[str, str]]]]]) -> str:
+    items = []
+    for svc, health, ports in services:
+        items.append({
+            "Id": f"{project}-{svc}-id",
+            "Name": f"/{project}-{svc}",
+            "Image": "sha256:app-same",
+            "Config": {"Labels": {"com.docker.compose.project": project, "com.docker.compose.service": svc}},
+            "State": {"Running": True, "Status": "running", "Health": {"Status": health}},
+            "NetworkSettings": {"Ports": ports},
+        })
+    return json.dumps(items)
+
+
+class _FakeHarness:
+    def __init__(
+        self,
+        *,
+        hardened_running: bool = False,
+        docker_missing: bool = False,
+        leftover_baseline: bool = False,
+        foreign_port_8080: bool = False,
+        baseline_up_fail: bool = False,
+        baseline_ready: bool = True,
+        baseline_audit_rc: int = 1,
+        baseline_audit_json: str | None = None,
+        baseline_audit_write: bool = True,
+        baseline_down_fail: bool = False,
+        baseline_leftover_after_down: bool = False,
+        hardened_audit_rc: int = 0,
+        hardened_audit_json: str | None = None,
+        hardened_leaf_mismatch: bool = False,
+    ) -> None:
+        self.calls: list[list[str]] = []
+        self.env_seen: dict[str, dict[str, str]] = {}
+        self.hardened_running = hardened_running
+        self.docker_missing = docker_missing
+        self.leftover_baseline = leftover_baseline
+        self.foreign_port_8080 = foreign_port_8080
+        self.baseline_up_fail = baseline_up_fail
+        self.baseline_ready = baseline_ready
+        self.baseline_audit_rc = baseline_audit_rc
+        self.baseline_audit_json = baseline_audit_json
+        self.baseline_audit_write = baseline_audit_write
+        self.baseline_down_fail = baseline_down_fail
+        self.baseline_leftover_after_down = baseline_leftover_after_down
+        self.hardened_audit_rc = hardened_audit_rc
+        self.hardened_audit_json = hardened_audit_json
+        self.hardened_leaf_mismatch = hardened_leaf_mismatch
+        self.baseline_up = False
+        self.down_called = False
+        self.open_ports: set[int] = {8080, 8443, 2222} if (hardened_running or foreign_port_8080) else set()
+        self.hardened_phase = False
+
+    def run_cmd(self, args: list[str], env: dict[str, str], timeout: float) -> bh.ExecResult:
+        self.calls.append(args)
+        if self.docker_missing and args[0] == "docker":
+            return bh.ExecResult(127, "", "", error="missing_command")
+        if args[:2] == ["docker", "info"] or args[:3] == ["docker", "compose", "version"]:
+            return bh.ExecResult(0, "ok\n", "")
+        if args[:2] == ["git", "-C"]:
+            return bh.ExecResult(0, "deadbeef1234567\n", "")
+        if args[:3] == ["docker", "ps", "-a"]:
+            filt = args[4] if len(args) > 4 else ""
+            fmt = args[-1]
+            if f"project={er.BASELINE_PROJECT}" in filt:
+                active = (
+                    (self.leftover_baseline and not self.down_called)
+                    or (self.baseline_up and not self.down_called)
+                    or (self.down_called and self.baseline_leftover_after_down)
+                )
+                if not active:
+                    return bh.ExecResult(0, "", "")
+                return bh.ExecResult(0, "b1\nb2\n" if "ID" in fmt else "aegis-baseline-edge\naegis-baseline-app\n", "")
+            if f"project={er.HARDENED_PROJECT}" in filt:
+                if not self.hardened_running:
+                    return bh.ExecResult(0, "", "")
+                return bh.ExecResult(0, "h1\nh2\nh3\n" if "ID" in fmt else "aegis-edge\naegis-app\naegis-bastion\n", "")
+        if args[:3] == ["docker", "network", "ls"]:
+            filt = args[4] if len(args) > 4 else ""
+            if f"project={er.BASELINE_PROJECT}" in filt:
+                active = (self.leftover_baseline and not self.down_called) or (self.down_called and self.baseline_leftover_after_down)
+                return bh.ExecResult(0, "aegis-baseline_baseline-net\n" if active else "", "")
+            return bh.ExecResult(0, "", "")
+        if args[:2] == ["docker", "inspect"]:
+            if "b1" in args:
+                return bh.ExecResult(0, _inspect_payload(er.BASELINE_PROJECT, [
+                    ("edge-baseline", "healthy", {
+                        "8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}],
+                        "8443/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8443"}],
+                    }),
+                    ("app", "healthy", {"3080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "3001"}]}),
+                ]), "")
+            if "h1" in args:
+                return bh.ExecResult(0, _inspect_payload(er.HARDENED_PROJECT, [
+                    ("edge", "healthy", {
+                        "8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}],
+                        "8443/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8443"}],
+                    }),
+                    ("app", "healthy", {}),
+                    ("bastion", "healthy", {"22/tcp": [{"HostIp": "127.0.0.1", "HostPort": "2222"}]}),
+                ]), "")
+        if args[:2] == ["docker", "compose"] and "up" in args:
+            if er.BASELINE_PROJECT in args:
+                self.env_seen["baseline_up"] = dict(env)
+                if self.baseline_up_fail:
+                    return bh.ExecResult(1, "", "build failed")
+                self.baseline_up = True
+                self.open_ports = {8080, 8443, 3001}
+                return bh.ExecResult(0, "", "")
+            self.env_seen["hardened_up"] = dict(env)
+            self.hardened_running = True
+            self.hardened_phase = True
+            self.open_ports = {8080, 8443, 2222}
+            return bh.ExecResult(0, "", "")
+        if args[:2] == ["docker", "compose"] and "down" in args:
+            if er.BASELINE_PROJECT in args:
+                self.down_called = True
+                self.baseline_up = False
+                if not self.baseline_leftover_after_down:
+                    self.open_ports.discard(3001)
+                self.open_ports.discard(8080)
+                self.open_ports.discard(8443)
+                return bh.ExecResult(1 if self.baseline_down_fail else 0, "", "down err" if self.baseline_down_fail else "")
+            self.hardened_running = False
+            self.open_ports = set()
+            return bh.ExecResult(0, "", "")
+        if len(args) > 2 and args[1].endswith("aegis_audit.py"):
+            mode = args[args.index("--mode") + 1]
+            out_json = Path(args[args.index("--out") + 1])
+            out_md = Path(args[args.index("--md") + 1])
+            self.env_seen[f"audit_{mode}"] = dict(env)
+            if mode == "baseline":
+                if self.baseline_audit_write:
+                    payload = self.baseline_audit_json if self.baseline_audit_json is not None else _report_json("baseline")
+                    out_json.write_text(payload, encoding="utf-8")
+                    out_md.write_text("# before\n", encoding="utf-8")
+                return bh.ExecResult(self.baseline_audit_rc, "", "")
+            payload = self.hardened_audit_json if self.hardened_audit_json is not None else _report_json("hardened", ts="2026-12-23T00:05:00Z")
+            out_json.write_text(payload, encoding="utf-8")
+            out_md.write_text("# after\n", encoding="utf-8")
+            return bh.ExecResult(self.hardened_audit_rc, "", "")
+        return bh.ExecResult(1, "", f"unexpected: {args}")
+
+    def deps(self) -> er.RunnerDeps:
+        def leaf(host: str, port: int, timeout: float) -> tuple[str | None, str | None]:
+            if self.hardened_phase and self.hardened_leaf_mismatch:
+                return "0" * 64, None
+            return FAKE_LEAF_SHA, None
+
+        def waiter(cfg: bh.BaselineHealthConfig, *, snapshot_path: Path | None = None) -> bh.ReadinessResult:
+            snap = {"ready": self.baseline_ready, "reason": "ready" if self.baseline_ready else "app unhealthy"}
+            if snapshot_path is not None:
+                bh.write_snapshot(snapshot_path, snap)
+            return bh.ReadinessResult(ready=self.baseline_ready, reason=str(snap["reason"]), snapshot=snap)
+
+        clock = {"now": 0.0}
+
+        def sleeper(seconds: float) -> None:
+            clock["now"] += max(seconds, 0.001)
+
+        return er.RunnerDeps(
+            run_cmd=self.run_cmd,
+            tcp_probe=lambda h, p, t: (p in self.open_ports, "connected" if p in self.open_ports else "refused"),
+            leaf_fingerprint=leaf,
+            wait_baseline=waiter,
+            monotonic=lambda: clock["now"],
+            sleeper=sleeper,
+            token_factory=lambda: BASELINE_FAKE_TOKEN,
+        )
+
+
+class EvidenceRunnerTests(unittest.TestCase):
+    def test_preflight_blocks_missing_docker_pki_dir_foreign_port_leftover_and_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            cfg = er.RunnerConfig(repo_root=repo)
+
+            rc, msg = er.run_workflow("baseline", cfg, _FakeHarness(docker_missing=True).deps(), base_env={})
+            self.assertEqual(rc, 2)
+            self.assertIn("Docker unavailable", msg)
+
+            rc, msg = er.run_workflow("evidence", cfg, _FakeHarness(foreign_port_8080=True).deps(), base_env={})
+            self.assertEqual(rc, 2)
+            self.assertIn("outside project aegis", msg)
+
+            h_left = _FakeHarness(leftover_baseline=True)
+            rc, msg = er.run_workflow("baseline", cfg, h_left.deps(), base_env={})
+            self.assertEqual(rc, 2)
+            self.assertIn("leftover aegis-baseline", msg)
+            self.assertFalse(any("up" in c for c in h_left.calls))
+
+            # Concurrency lock blocks second runner without touching reports.
+            lock = repo / "reports" / er.LOCK_FILENAME
+            lock.write_text("pid=999\n", encoding="utf-8")
+            rc, msg = er.run_workflow("baseline", cfg, _FakeHarness().deps(), base_env={})
+            self.assertEqual(rc, 2)
+            self.assertIn("already active", msg)
+            lock.unlink()
+            self.assertEqual((repo / "reports" / "after.json").read_text(encoding="utf-8"), "previous-good")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp), pki_is_dir=True)
+            rc, msg = er.run_workflow("baseline", er.RunnerConfig(repo_root=repo), _FakeHarness().deps(), base_env={})
+            self.assertEqual(rc, 2)
+            self.assertIn("not a regular file", msg)
+
+    def test_baseline_token_isolation_and_no_secret_leak(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(hardened_running=True)
+            rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), h.deps(), base_env={})
+            self.assertEqual(rc, 0, msg)
+            self.assertNotIn(HARDENED_FAKE_TOKEN, msg)
+            self.assertNotIn(BASELINE_FAKE_TOKEN, msg)
+            self.assertEqual(h.env_seen["baseline_up"].get("BASELINE_API_TOKEN"), BASELINE_FAKE_TOKEN)
+            self.assertNotIn("API_TOKEN", h.env_seen["baseline_up"])
+            self.assertEqual(h.env_seen["audit_baseline"].get("API_TOKEN"), BASELINE_FAKE_TOKEN)
+            self.assertEqual(h.env_seen["audit_hardened"].get("API_TOKEN"), HARDENED_FAKE_TOKEN)
+            self.assertNotIn("BASELINE_API_TOKEN", h.env_seen["audit_hardened"])
+            for name in ("before.json", "before.md", "after.json", "after.md", "score.md"):
+                content = (repo / "reports" / name).read_text(encoding="utf-8")
+                self.assertNotEqual(content, "previous-good", name)
+                self.assertNotIn(HARDENED_FAKE_TOKEN, content)
+                self.assertNotIn(BASELINE_FAKE_TOKEN, content)
+
+    def test_baseline_failure_and_cleanup_error_preserve_both_reasons_and_reports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(baseline_audit_rc=2, baseline_down_fail=True, baseline_leftover_after_down=True)
+            rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), h.deps(), base_env={})
+            self.assertEqual(rc, 2)
+            self.assertIn("exited 2", msg)
+            self.assertIn("CLEANUP FAILED", msg)
+            self.assertIn("still present", msg)
+            self.assertFalse(h.hardened_phase)
+            self.assertEqual((repo / "reports" / "score.md").read_text(encoding="utf-8"), "previous-good")
+
+    def test_standalone_baseline_restores_hardened_only_if_originally_running(self) -> None:
+        for initially_running in (False, True):
+            with self.subTest(initially_running=initially_running), tempfile.TemporaryDirectory() as tmp:
+                repo = _make_repo(Path(tmp))
+                h = _FakeHarness(hardened_running=initially_running)
+                rc, msg = er.run_workflow("baseline", er.RunnerConfig(repo_root=repo), h.deps(), base_env={})
+                self.assertEqual(rc, 0, msg)
+                self.assertTrue(h.down_called)
+                self.assertEqual(h.hardened_running, initially_running)
+                self.assertNotEqual((repo / "reports" / "before.json").read_text(encoding="utf-8"), "previous-good")
+                self.assertEqual((repo / "reports" / "after.json").read_text(encoding="utf-8"), "previous-good")
+
+    def test_invalid_before_after_leaf_mismatch_and_low_delta_keep_previous_reports(self) -> None:
+        cases = [
+            ("baseline_unexpected_pass", dict(baseline_audit_rc=0), 1),
+            ("baseline_missing_json", dict(baseline_audit_write=False), 2),
+            ("baseline_missing_mandatory", dict(baseline_audit_json=_report_json("baseline", changes={"HDR-01": "pass"})), 1),
+            ("partial_startup_fail", dict(baseline_up_fail=True), 2),
+            ("health_timeout", dict(baseline_ready=False), 2),
+            ("hardened_leaf_mismatch", dict(hardened_leaf_mismatch=True), 2),
+            ("hardened_high_skip", dict(hardened_audit_json=_report_json("hardened", changes={"TLS-01": "skip"}, ts="2026-12-23T00:05:00Z")), 1),
+            ("delta_39", dict(baseline_audit_json=_report_json("baseline", lost=37)), 1),
+        ]
+        for label, kwargs, expected_rc in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                repo = _make_repo(Path(tmp))
+                h = _FakeHarness(**kwargs)
+                rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), h.deps(), base_env={})
+                self.assertEqual(rc, expected_rc, f"{label}: {msg}")
+                self.assertTrue(h.down_called, f"{label}: cleanup must always run once started")
+                self.assertEqual((repo / "reports" / "score.md").read_text(encoding="utf-8"), "previous-good")
+                self.assertEqual((repo / "reports" / "after.json").read_text(encoding="utf-8"), "previous-good")
+
+
+if __name__ == "__main__":
+    unittest.main()
