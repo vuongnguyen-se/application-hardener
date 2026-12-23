@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
+import os
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -168,6 +173,74 @@ class BaselineComposeIsolationTests(unittest.TestCase):
         self.assertIn("http://127.0.0.1:3080/api/health", services["app"]["healthcheck"]["test"])
         self.assertEqual(services["edge-baseline"]["restart"], "no")
         self.assertEqual(services["app"]["restart"], "no")
+
+    def test_r4_baseline_uses_dedicated_token_var(self) -> None:
+        self.assertIn("${BASELINE_API_TOKEN:?", self.code_text)
+        self.assertNotIn("${API_TOKEN", self.code_text)
+        self.assertIn("${API_TOKEN:?", self.hardened_text)
+
+        if shutil.which("docker") is None:
+            self.skipTest("docker CLI not available")
+
+        fake_hardened = "fake-hardened-token-for-unit-test-0001"
+        fake_baseline = "fake-baseline-token-for-unit-test-0002"
+        base_env = {k: v for k, v in os.environ.items() if k not in ("API_TOKEN", "BASELINE_API_TOKEN")}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_env = Path(tmp) / "empty.env"
+            empty_env.write_text("", encoding="utf-8")
+
+            only_hardened = subprocess.run(
+                [
+                    "docker",
+                    "compose",
+                    "--env-file",
+                    str(empty_env),
+                    "-p",
+                    "aegis-baseline",
+                    "-f",
+                    str(BASELINE_COMPOSE),
+                    "config",
+                    "--format",
+                    "json",
+                ],
+                env={**base_env, "API_TOKEN": fake_hardened},
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if only_hardened.returncode != 0 and "unknown flag" in only_hardened.stderr.lower():
+                self.skipTest("docker compose lacks expected flags")
+            self.assertNotEqual(only_hardened.returncode, 0, "baseline must reject hardened-only API_TOKEN")
+            self.assertIn("BASELINE_API_TOKEN", only_hardened.stderr)
+            self.assertNotIn(fake_hardened, only_hardened.stdout + only_hardened.stderr)
+
+            both_set = subprocess.run(
+                [
+                    "docker",
+                    "compose",
+                    "--env-file",
+                    str(empty_env),
+                    "-p",
+                    "aegis-baseline",
+                    "-f",
+                    str(BASELINE_COMPOSE),
+                    "config",
+                    "--format",
+                    "json",
+                ],
+                env={**base_env, "API_TOKEN": fake_hardened, "BASELINE_API_TOKEN": fake_baseline},
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(both_set.returncode, 0, "baseline should render when BASELINE_API_TOKEN is provided")
+            resolved = json.loads(both_set.stdout)
+            app_token = resolved["services"]["app"]["environment"]["API_TOKEN"]
+            self.assertEqual(app_token, fake_baseline)
+            self.assertNotEqual(app_token, fake_hardened)
 
 
 if __name__ == "__main__":

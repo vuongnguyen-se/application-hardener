@@ -6,6 +6,12 @@
 > controls on purpose so Phase 6 can compare an unhardened baseline against the hardened Aegis
 > edge using the same application source and leaf certificate. All bindings stay on loopback
 > (`127.0.0.1`), and all fixture data is synthetic with no real secrets.
+>
+> **Token isolation (R4):** `compose.baseline.yaml` requires a dedicated disposable
+> `BASELINE_API_TOKEN` (mapped into `app`'s `API_TOKEN` inside the container) and refuses to
+> fall back to hardened `API_TOKEN`. Sprint B's runner (`P6-04`) must supply that same
+> one-time `BASELINE_API_TOKEN` to the baseline audit client subprocess without logging or
+> persisting it in `.env`, reports, or snapshots.
 
 ## 1. Input Reconciliation (P6-01.1)
 

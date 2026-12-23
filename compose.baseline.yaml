@@ -40,7 +40,8 @@ services:
     restart: "no"
     environment:
       NODE_ENV: production
-      API_TOKEN: "${API_TOKEN:?API_TOKEN is required - copy .env.example to .env}"
+      # Dedicated disposable lab token so baseline never inherits hardened API_TOKEN from .env.
+      API_TOKEN: "${BASELINE_API_TOKEN:?BASELINE_API_TOKEN is required - supply a disposable baseline token}"
       TRUST_PROXY: "${TRUST_PROXY:-1}"
     ports:
       # NET-02: intentionally published on loopback 3001->3080 to demonstrate
