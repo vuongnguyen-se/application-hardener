@@ -23,7 +23,15 @@ BASELINE_PROJECT = "aegis-baseline"
 BASELINE_EDGE_SERVICE = "edge-baseline"
 BASELINE_APP_SERVICE = "app"
 BASELINE_MARKER = "BASELINE"
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+EXPECTED_EDGE_HTTP_PORT = 8080
+EXPECTED_EDGE_BINDINGS = frozenset({
+    "127.0.0.1:8080->8080/tcp",
+    "127.0.0.1:8443->8443/tcp",
+})
+EXPECTED_APP_BINDINGS = frozenset({
+    "127.0.0.1:3001->3080/tcp",
+})
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 MAX_HTTP_BYTES = 65536
 
 
@@ -70,8 +78,19 @@ class BaselineHealthConfig:
                 raise ValueError(f"{name} must be a finite positive number")
         parsed = urlsplit(self.edge_http_url)
         host = (parsed.hostname or "").lower()
-        if parsed.scheme != "http" or host not in LOOPBACK_HOSTS:
-            raise ValueError("edge_http_url must use http:// on a loopback host")
+        if (
+            parsed.scheme != "http"
+            or host not in LOOPBACK_HOSTS
+            or parsed.port != EXPECTED_EDGE_HTTP_PORT
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                f"edge_http_url must be http://127.0.0.1:{EXPECTED_EDGE_HTTP_PORT} or localhost:{EXPECTED_EDGE_HTTP_PORT}"
+            )
 
 
 @dataclass(frozen=True)
@@ -135,23 +154,36 @@ def default_http_getter(url: str, timeout: float) -> HttpProbeResponse:
                 pass
 
 
-def _extract_ports(info: dict[str, object]) -> list[str]:
+def expected_baseline_bindings(config: BaselineHealthConfig) -> dict[str, frozenset[str]]:
+    """Canonical service-to-TCP-binding contract shared by readiness checks and Sprint B."""
+    return {
+        config.edge_service: EXPECTED_EDGE_BINDINGS,
+        config.app_service: EXPECTED_APP_BINDINGS,
+    }
+
+
+def _extract_ports(info: dict[str, object]) -> tuple[list[str], str | None]:
     net = info.get("NetworkSettings")
     ports = net.get("Ports") if isinstance(net, dict) else None
     if not isinstance(ports, dict):
-        return []
+        return [], "malformed Docker Ports metadata"
     formatted: list[str] = []
     for cport, bindings in ports.items():
-        if not isinstance(bindings, list):
+        if bindings is None:
             continue
+        if not isinstance(bindings, list):
+            return [], f"malformed port bindings for {cport}"
         for item in bindings:
             if not isinstance(item, dict):
-                continue
+                return [], f"malformed binding entry for {cport}"
             host_ip = str(item.get("HostIp", "")).strip() or "0.0.0.0"
+            if ":" in host_ip and not host_ip.startswith("["):
+                host_ip = f"[{host_ip}]"
             host_port = str(item.get("HostPort", "")).strip()
-            if host_port:
-                formatted.append(f"{host_ip}:{host_port}->{cport}")
-    return sorted(formatted)
+            if not host_port.isdigit() or not 1 <= int(host_port) <= 65535:
+                return [], f"invalid host port for {cport}"
+            formatted.append(f"{host_ip}:{host_port}->{cport}")
+    return sorted(formatted), None
 
 
 def _sanitized_service_entry(info: dict[str, object]) -> dict[str, object]:
@@ -162,12 +194,51 @@ def _sanitized_service_entry(info: dict[str, object]) -> dict[str, object]:
     state = str(status_raw) if isinstance(status_raw, str) and status_raw else ("running" if running else "unknown")
     health_obj = state_obj.get("Health") if isinstance(state_obj, dict) else None
     health = str(health_obj.get("Status")) if isinstance(health_obj, dict) and health_obj.get("Status") else "none"
-    return {
+    ports, ports_error = _extract_ports(info)
+    entry: dict[str, object] = {
         "name": name,
         "state": state,
         "health": health,
-        "ports": _extract_ports(info),
+        "ports": ports,
     }
+    if ports_error is not None:
+        entry["ports_error"] = ports_error
+    return entry
+
+
+def validate_baseline_services(
+    config: BaselineHealthConfig,
+    services: dict[str, dict[str, object]],
+) -> tuple[bool, str, bool]:
+    """Validate exact service set, running/healthy state, and exact TCP bindings.
+
+    Returns (valid, reason, fatal). fatal=True marks topology or binding mismatches
+    that will not resolve by polling and must stop readiness immediately.
+    """
+    expected = expected_baseline_bindings(config)
+    extras = sorted(set(services.keys()) - set(expected.keys()))
+    if extras:
+        return False, f"unexpected service(s) in {config.project}: {', '.join(extras)}", True
+
+    for service_name, expected_ports in expected.items():
+        entry = services.get(service_name)
+        if entry is None:
+            return False, f"missing service {service_name}", False
+        if entry["state"] != "running":
+            return False, f"{service_name} not ready (state={entry['state']}, health={entry['health']})", False
+        ports_error = entry.get("ports_error")
+        if ports_error:
+            return False, f"{service_name} {ports_error}", True
+        raw_ports = entry.get("ports", [])
+        actual_ports = frozenset(str(p) for p in raw_ports) if isinstance(raw_ports, list) else frozenset()
+        if actual_ports != expected_ports:
+            got_text = ",".join(sorted(actual_ports)) or "none"
+            exp_text = ",".join(sorted(expected_ports))
+            return False, f"{service_name} port binding mismatch (got={got_text}; expected={exp_text})", True
+        if entry["health"] != "healthy":
+            return False, f"{service_name} not ready (state={entry['state']}, health={entry['health']})", False
+
+    return True, "ok", False
 
 
 def _remaining_budget(deadline: float, monotonic: Callable[[], float], cap: float) -> float | None:
@@ -265,14 +336,9 @@ def check_baseline_readiness(
     if inspect_error is not None:
         reason = inspect_error
     else:
-        for required in (config.edge_service, config.app_service):
-            entry = services.get(required)
-            if entry is None:
-                reason = f"missing service {required}"
-                break
-            if entry["state"] != "running" or entry["health"] != "healthy":
-                reason = f"{required} not ready (state={entry['state']}, health={entry['health']})"
-                break
+        valid_services, service_reason, _ = validate_baseline_services(config, services)
+        if not valid_services:
+            reason = service_reason
 
     if not reason:
         marker_timeout = _remaining_budget(active_deadline, monotonic, config.http_timeout_seconds)
@@ -414,6 +480,15 @@ def wait_for_baseline_ready(
                     last_snapshot = {**last_snapshot, "ready": False, "reason": last_reason}
                 break
             remaining = deadline - monotonic()
+            services_snap = last_snapshot.get("services")
+            _, _, is_fatal_topology = (
+                validate_baseline_services(config, services_snap)
+                if isinstance(services_snap, dict) and services_snap and "duplicate container" not in last_reason
+                else (False, last_reason, "duplicate container" in last_reason)
+            )
+            if is_fatal_topology:
+                last_snapshot = {**last_snapshot, "ready": False, "reason": last_reason}
+                break
             if remaining <= 0 or "deadline" in last_reason:
                 last_reason = f"timeout after {config.timeout_seconds}s: {last_reason}"
                 last_snapshot = {**last_snapshot, "ready": False, "reason": last_reason}

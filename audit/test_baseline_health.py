@@ -16,6 +16,15 @@ if str(AUDIT_DIR) not in sys.path:
 import baseline_health as bh  # noqa: E402
 
 
+EDGE_PORTS = {
+    "8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}],
+    "8443/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8443"}],
+}
+APP_PORTS = {
+    "3080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "3001"}],
+}
+
+
 def _make_container(
     container_id: str,
     name: str,
@@ -25,9 +34,18 @@ def _make_container(
     running: bool = True,
     status: str = "running",
     health: str = "healthy",
-    ports: dict[str, list[dict[str, str]]] | None = None,
+    ports: object = None,
     env: list[str] | None = None,
 ) -> dict[str, object]:
+    if ports is None:
+        if service == "edge-baseline":
+            resolved_ports: object = EDGE_PORTS
+        elif service == "app":
+            resolved_ports = APP_PORTS
+        else:
+            resolved_ports = {}
+    else:
+        resolved_ports = ports
     return {
         "Id": container_id,
         "Name": f"/{name}",
@@ -43,7 +61,7 @@ def _make_container(
             "Status": status,
             "Health": {"Status": health},
         },
-        "NetworkSettings": {"Ports": ports or {}},
+        "NetworkSettings": {"Ports": resolved_ports},
     }
 
 
@@ -85,6 +103,12 @@ class BaselineHealthTests(unittest.TestCase):
             bh.BaselineHealthConfig(edge_http_url="http://example.com:8080")
         with self.assertRaises(ValueError):
             bh.BaselineHealthConfig(edge_http_url="https://127.0.0.1:8443")
+        with self.assertRaises(ValueError):
+            bh.BaselineHealthConfig(edge_http_url="http://127.0.0.1:8081")
+        with self.assertRaises(ValueError):
+            bh.BaselineHealthConfig(edge_http_url="http://[::1]:8080")
+        with self.assertRaises(ValueError):
+            bh.BaselineHealthConfig(edge_http_url="http://127.0.0.1:8080/api")
 
     def test_ready_snapshot_ignores_other_project_and_strips_env_secrets(self) -> None:
         secret = "SUPER-FAKE-UNIT-TEST-TOKEN-VALUE"
@@ -95,14 +119,14 @@ class BaselineHealthTests(unittest.TestCase):
                 "aegis-baseline-edge",
                 "aegis-baseline",
                 "edge-baseline",
-                ports={"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]},
+                ports=EDGE_PORTS,
             ),
             _make_container(
                 "b2",
                 "aegis-baseline-app",
                 "aegis-baseline",
                 "app",
-                ports={"3080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "3001"}]},
+                ports=APP_PORTS,
                 env=[f"API_TOKEN={secret}"],
             ),
         ]
@@ -393,6 +417,158 @@ class BaselineHealthTests(unittest.TestCase):
         self.assertEqual(len(clock.sleeps), 1)
         self.assertTrue(res.cleanup_called)
         self.assertEqual(len(cleaned), 1)
+
+    def test_r2_rejects_topology_and_port_binding_mismatches_before_http(self) -> None:
+        cases = [
+            (
+                "edge_no_ports",
+                [
+                    _make_container("b1", "aegis-baseline-edge", "aegis-baseline", "edge-baseline", ports={}),
+                    _make_container("b2", "aegis-baseline-app", "aegis-baseline", "app"),
+                ],
+                "port binding mismatch",
+            ),
+            (
+                "extra_service",
+                [
+                    _make_container("b1", "aegis-baseline-edge", "aegis-baseline", "edge-baseline"),
+                    _make_container("b2", "aegis-baseline-app", "aegis-baseline", "app"),
+                    _make_container("b3", "aegis-baseline-bastion", "aegis-baseline", "bastion", ports={}),
+                ],
+                "unexpected service(s)",
+            ),
+            (
+                "missing_app_binding",
+                [
+                    _make_container("b1", "aegis-baseline-edge", "aegis-baseline", "edge-baseline"),
+                    _make_container("b2", "aegis-baseline-app", "aegis-baseline", "app", ports={}),
+                ],
+                "app port binding mismatch",
+            ),
+            (
+                "wrong_owner",
+                [
+                    _make_container("b1", "aegis-baseline-edge", "aegis-baseline", "edge-baseline", ports=APP_PORTS),
+                    _make_container("b2", "aegis-baseline-app", "aegis-baseline", "app", ports=EDGE_PORTS),
+                ],
+                "port binding mismatch",
+            ),
+            (
+                "wildcard_ipv4",
+                [
+                    _make_container(
+                        "b1",
+                        "aegis-baseline-edge",
+                        "aegis-baseline",
+                        "edge-baseline",
+                        ports={
+                            "8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}],
+                            "8443/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8443"}],
+                        },
+                    ),
+                    _make_container("b2", "aegis-baseline-app", "aegis-baseline", "app"),
+                ],
+                "0.0.0.0:8080->8080/tcp",
+            ),
+            (
+                "empty_host_ip_wildcard",
+                [
+                    _make_container(
+                        "b1",
+                        "aegis-baseline-edge",
+                        "aegis-baseline",
+                        "edge-baseline",
+                        ports={
+                            "8080/tcp": [{"HostIp": "", "HostPort": "8080"}],
+                            "8443/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8443"}],
+                        },
+                    ),
+                    _make_container("b2", "aegis-baseline-app", "aegis-baseline", "app"),
+                ],
+                "0.0.0.0:8080->8080/tcp",
+            ),
+            (
+                "wildcard_ipv6",
+                [
+                    _make_container(
+                        "b1",
+                        "aegis-baseline-edge",
+                        "aegis-baseline",
+                        "edge-baseline",
+                        ports={
+                            "8080/tcp": [{"HostIp": "::", "HostPort": "8080"}],
+                            "8443/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8443"}],
+                        },
+                    ),
+                    _make_container("b2", "aegis-baseline-app", "aegis-baseline", "app"),
+                ],
+                "[::]:8080->8080/tcp",
+            ),
+            (
+                "extra_udp_binding",
+                [
+                    _make_container(
+                        "b1",
+                        "aegis-baseline-edge",
+                        "aegis-baseline",
+                        "edge-baseline",
+                        ports={
+                            **EDGE_PORTS,
+                            "8080/udp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}],
+                        },
+                    ),
+                    _make_container("b2", "aegis-baseline-app", "aegis-baseline", "app"),
+                ],
+                "8080/udp",
+            ),
+            (
+                "malformed_ports_metadata",
+                [
+                    _make_container("b1", "aegis-baseline-edge", "aegis-baseline", "edge-baseline", ports="bad"),
+                    _make_container("b2", "aegis-baseline-app", "aegis-baseline", "app"),
+                ],
+                "malformed Docker Ports metadata",
+            ),
+        ]
+        for label, containers, expected in cases:
+            with self.subTest(label=label):
+                clock = _FakeClock()
+                http_calls: list[str] = []
+                cleaned = []
+                res = bh.wait_for_baseline_ready(
+                    bh.BaselineHealthConfig(timeout_seconds=10, poll_interval_seconds=1),
+                    docker_runner=_fake_docker(containers),
+                    http_getter=lambda url, timeout: (
+                        http_calls.append(url) or bh.HttpProbeResponse(200, "BASELINE")
+                    ),
+                    on_cleanup=lambda: cleaned.append(True),
+                    monotonic=clock.monotonic,
+                    sleeper=clock.sleep,
+                )
+                self.assertFalse(res.ready)
+                self.assertIn(expected, res.reason)
+                self.assertEqual(http_calls, [], "HTTP must not be probed on bad topology/bindings")
+                self.assertEqual(clock.sleeps, [], "fatal topology/binding mismatch must fail immediately")
+                self.assertTrue(res.cleanup_called)
+                self.assertEqual(len(cleaned), 1)
+
+    def test_r2_validate_baseline_services_positive_control(self) -> None:
+        cfg = bh.BaselineHealthConfig()
+        services = {
+            "edge-baseline": {
+                "name": "aegis-baseline-edge",
+                "state": "running",
+                "health": "healthy",
+                "ports": sorted(bh.EXPECTED_EDGE_BINDINGS),
+            },
+            "app": {
+                "name": "aegis-baseline-app",
+                "state": "running",
+                "health": "healthy",
+                "ports": sorted(bh.EXPECTED_APP_BINDINGS),
+            },
+        }
+        self.assertEqual(bh.validate_baseline_services(cfg, services), (True, "ok", False))
 
 
 if __name__ == "__main__":
