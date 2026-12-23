@@ -3,5 +3,6 @@
 !Dockerfile
 !nginx.conf
 !site/
+site/**
 !site/index.html
 !site/env.fixture

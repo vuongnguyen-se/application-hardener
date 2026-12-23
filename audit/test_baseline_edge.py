@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -33,11 +36,18 @@ class EdgeBaselineFixtureTests(unittest.TestCase):
             for line in (EDGE_BASE / ".dockerignore").read_text(encoding="utf-8").splitlines()
             if line.strip() and not line.strip().startswith("#")
         ]
-        self.assertEqual(lines[0], "*")
-        self.assertIn("!Dockerfile", lines)
-        self.assertIn("!nginx.conf", lines)
-        self.assertIn("!site/index.html", lines)
-        self.assertIn("!site/env.fixture", lines)
+        self.assertEqual(
+            lines,
+            [
+                "*",
+                "!Dockerfile",
+                "!nginx.conf",
+                "!site/",
+                "site/**",
+                "!site/index.html",
+                "!site/env.fixture",
+            ],
+        )
 
     def test_dockerfile_runs_stock_root_nginx_and_replaces_log_symlinks(self) -> None:
         text = (EDGE_BASE / "Dockerfile").read_text(encoding="utf-8")
@@ -75,6 +85,32 @@ class EdgeBaselineFixtureTests(unittest.TestCase):
 
         for audit_id in ("HDR-01", "HDR-08", "TLS-01", "TLS-02", "HTTP-01", "HTTP-02", "HTTP-04", "HTTP-08", "LOG-01"):
             self.assertIn(audit_id, conf, f"missing audit ID comment {audit_id}")
+
+    def test_r3_buildkit_context_excludes_unexpected_files(self) -> None:
+        if shutil.which("docker") is None:
+            self.skipTest("docker CLI not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx_dir = Path(tmp) / "ctx"
+            out_dir = Path(tmp) / "out"
+            shutil.copytree(EDGE_BASE, ctx_dir)
+            (ctx_dir / "extra.txt").write_text("must-not-enter", encoding="utf-8")
+            (ctx_dir / "site" / "sentinel.txt").write_text("must-not-enter", encoding="utf-8")
+            nested = ctx_dir / "site" / "nested"
+            nested.mkdir()
+            (nested / "secret.txt").write_text("must-not-enter", encoding="utf-8")
+            (ctx_dir / "Dockerfile").write_text("FROM scratch\nCOPY . /\n", encoding="utf-8")
+            proc = subprocess.run(
+                ["docker", "build", "--output", f"type=local,dest={out_dir}", str(ctx_dir)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if proc.returncode != 0 and "cannot connect to the docker daemon" in proc.stderr.lower():
+                self.skipTest("docker daemon not available")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            exported = {p.relative_to(out_dir).as_posix() for p in out_dir.rglob("*") if p.is_file()}
+            self.assertEqual(exported, {"Dockerfile", "nginx.conf", "site/index.html", "site/env.fixture"})
 
 
 if __name__ == "__main__":
