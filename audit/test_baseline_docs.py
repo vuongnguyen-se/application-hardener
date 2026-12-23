@@ -63,6 +63,11 @@ class BaselineInputsDocTests(unittest.TestCase):
         self.assertIn("BLOCKED", self.text)
         self.assertIn("pki/out/", self.text)
         self.assertIn(".env", self.text)
+        self.assertIn("BASELINE_API_TOKEN", self.text)
+        self.assertIn("issues/10#issuecomment-7990215640", self.text)
+        self.assertNotIn("Pending Dev A sign-off on P5 items #4 and #12", self.text)
+        self.assertIn("34/34", self.text)
+        self.assertIn("0b043cc", self.text)
 
     def test_p6_01_2_matrix_matches_p5_catalogue_and_mandatory_ids(self) -> None:
         registry = aegis_audit.build_default_registry()
