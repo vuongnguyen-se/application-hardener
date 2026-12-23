@@ -170,29 +170,50 @@ def _sanitized_service_entry(info: dict[str, object]) -> dict[str, object]:
     }
 
 
+def _remaining_budget(deadline: float, monotonic: Callable[[], float], cap: float) -> float | None:
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        return None
+    return min(cap, remaining)
+
+
 def inspect_baseline_services(
     config: BaselineHealthConfig,
     docker_runner: DockerRunner,
+    *,
+    deadline: float | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> tuple[dict[str, dict[str, object]], str | None]:
     """Return (service_map, error) containing only sanitized metadata for config.project."""
+    active_deadline = monotonic() + config.timeout_seconds if deadline is None else deadline
+    ps_timeout = _remaining_budget(active_deadline, monotonic, config.docker_timeout_seconds)
+    if ps_timeout is None:
+        return {}, "deadline exceeded before docker ps"
     listed = docker_runner(
         ["ps", "-a", "--filter", f"label=com.docker.compose.project={config.project}", "--format", "{{.ID}}"],
-        config.docker_timeout_seconds,
+        ps_timeout,
     )
     if listed.error is not None:
         return {}, f"docker ps failed ({listed.error})"
     if listed.returncode != 0:
         return {}, f"docker ps exited {listed.returncode}"
+    if monotonic() >= active_deadline:
+        return {}, "docker ps finished after deadline"
 
     ids = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
     if not ids:
         return {}, f"no containers found for project {config.project}"
 
-    inspected = docker_runner(["inspect", *ids], config.docker_timeout_seconds)
+    inspect_timeout = _remaining_budget(active_deadline, monotonic, config.docker_timeout_seconds)
+    if inspect_timeout is None:
+        return {}, "deadline exceeded before docker inspect"
+    inspected = docker_runner(["inspect", *ids], inspect_timeout)
     if inspected.error is not None:
         return {}, f"docker inspect failed ({inspected.error})"
     if inspected.returncode != 0:
         return {}, f"docker inspect exited {inspected.returncode}"
+    if monotonic() >= active_deadline:
+        return {}, "docker inspect finished after deadline"
 
     try:
         items = json.loads(inspected.stdout)
@@ -225,9 +246,18 @@ def check_baseline_readiness(
     config: BaselineHealthConfig,
     docker_runner: DockerRunner = default_docker_runner,
     http_getter: HttpGetter = default_http_getter,
+    *,
+    deadline: float | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> tuple[bool, str, dict[str, object]]:
     """Run one sanitized readiness probe against the baseline project."""
-    services, inspect_error = inspect_baseline_services(config, docker_runner)
+    active_deadline = monotonic() + config.timeout_seconds if deadline is None else deadline
+    services, inspect_error = inspect_baseline_services(
+        config,
+        docker_runner,
+        deadline=active_deadline,
+        monotonic=monotonic,
+    )
     baseline_marker_ok = False
     app_health_ok = False
     reason = ""
@@ -245,34 +275,54 @@ def check_baseline_readiness(
                 break
 
     if not reason:
-        base_url = config.edge_http_url.rstrip("/")
-        marker_resp = http_getter(f"{base_url}/", config.http_timeout_seconds)
-        if marker_resp.error is not None:
-            reason = f"baseline marker probe failed ({marker_resp.error})"
-        elif marker_resp.status != 200 or config.marker not in marker_resp.body_text:
-            reason = f"baseline marker missing on / (status={marker_resp.status})"
+        marker_timeout = _remaining_budget(active_deadline, monotonic, config.http_timeout_seconds)
+        if marker_timeout is None:
+            reason = "deadline exceeded before baseline marker probe"
         else:
-            baseline_marker_ok = True
+            base_url = config.edge_http_url.rstrip("/")
+            marker_resp = http_getter(f"{base_url}/", marker_timeout)
+            if marker_resp.error is not None:
+                reason = f"baseline marker probe failed ({marker_resp.error})"
+            elif monotonic() >= active_deadline:
+                reason = "baseline marker probe finished after deadline"
+            elif marker_resp.status != 200 or config.marker not in marker_resp.body_text:
+                reason = f"baseline marker missing on / (status={marker_resp.status})"
+            else:
+                baseline_marker_ok = True
 
     if not reason:
-        base_url = config.edge_http_url.rstrip("/")
-        health_resp = http_getter(f"{base_url}/api/health", config.http_timeout_seconds)
-        if health_resp.error is not None:
-            reason = f"app health probe failed ({health_resp.error})"
-        elif health_resp.status != 200:
-            reason = f"app health returned status {health_resp.status}"
+        health_timeout = _remaining_budget(active_deadline, monotonic, config.http_timeout_seconds)
+        if health_timeout is None:
+            reason = "deadline exceeded before app health probe"
         else:
-            try:
-                payload = json.loads(health_resp.body_text)
-            except json.JSONDecodeError:
-                payload = None
-            if isinstance(payload, dict) and payload.get("status") == "ok":
-                app_health_ok = True
-                reason = "ready"
+            base_url = config.edge_http_url.rstrip("/")
+            health_resp = http_getter(f"{base_url}/api/health", health_timeout)
+            if health_resp.error is not None:
+                reason = f"app health probe failed ({health_resp.error})"
+            elif monotonic() >= active_deadline:
+                reason = "app health probe finished after deadline"
+            elif health_resp.status != 200:
+                reason = f"app health returned status {health_resp.status}"
             else:
-                reason = "app health payload missing status=ok"
+                try:
+                    payload = json.loads(health_resp.body_text)
+                except json.JSONDecodeError:
+                    payload = None
+                if isinstance(payload, dict) and payload.get("status") == "ok":
+                    app_health_ok = True
+                    reason = "ready"
+                else:
+                    reason = "app health payload missing status=ok"
 
-    ready = inspect_error is None and reason == "ready" and baseline_marker_ok and app_health_ok
+    ready = (
+        inspect_error is None
+        and reason == "ready"
+        and baseline_marker_ok
+        and app_health_ok
+        and monotonic() < active_deadline
+    )
+    if not ready and reason == "ready":
+        reason = "readiness check finished after deadline"
     snapshot: dict[str, object] = {
         "project": config.project,
         "checked_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -335,19 +385,44 @@ def wait_for_baseline_ready(
 
     try:
         while True:
+            if monotonic() >= deadline:
+                last_reason = f"timeout after {config.timeout_seconds}s: deadline exceeded before probe"
+                if last_snapshot:
+                    last_snapshot = {**last_snapshot, "ready": False, "reason": last_reason}
+                else:
+                    last_snapshot = {
+                        "project": config.project,
+                        "checked_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "services": {},
+                        "baseline_marker_ok": False,
+                        "app_health_ok": False,
+                        "ready": False,
+                        "reason": last_reason,
+                    }
+                break
             ready, last_reason, last_snapshot = check_baseline_readiness(
                 config,
                 docker_runner=docker_runner,
                 http_getter=http_getter,
+                deadline=deadline,
+                monotonic=monotonic,
             )
             if ready:
+                if monotonic() >= deadline:
+                    ready = False
+                    last_reason = f"timeout after {config.timeout_seconds}s: readiness finished after deadline"
+                    last_snapshot = {**last_snapshot, "ready": False, "reason": last_reason}
                 break
             remaining = deadline - monotonic()
-            if remaining <= 0:
+            if remaining <= 0 or "deadline" in last_reason:
                 last_reason = f"timeout after {config.timeout_seconds}s: {last_reason}"
                 last_snapshot = {**last_snapshot, "ready": False, "reason": last_reason}
                 break
             sleeper(min(config.poll_interval_seconds, remaining))
+            if monotonic() >= deadline:
+                last_reason = f"timeout after {config.timeout_seconds}s: {last_reason}"
+                last_snapshot = {**last_snapshot, "ready": False, "reason": last_reason}
+                break
     except Exception as exc:
         ready = False
         last_reason = f"readiness check error: {type(exc).__name__}"
