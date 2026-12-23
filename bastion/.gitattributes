@@ -1,0 +1,2 @@
+# Everything here is copied into a Linux image: keep LF on every checkout.
+* text eol=lf

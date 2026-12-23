@@ -7,15 +7,25 @@ evidence, and an opt-in Loki/Promtail/Grafana observability profile.
 
 Repo: <https://github.com/vuongnguyen-se/application-hardener> - Compose project: `aegis`
 
-**Status: Phase 1 of 8 complete** - foundation skeleton is running (plain HTTP edge + app).
-Hardening lands in phases 2-7, CI/release in phase 8.
+**Status: Phases 1-3 merged, Phase 4 in review** - hardened HTTPS edge (TLS 1.2/1.3, security
+headers, rate limits, read-only non-root container) in front of a hardened private API on an
+isolated network, plus a key-only SSH bastion with fail2ban. Audit, evidence and observability
+land in phases 5-7, CI/release in phase 8.
 
 ## Quickstart (Windows)
+
+Use [Docker Engine 28.0.0 or later](https://docs.docker.com/engine/release-notes/28/)
+for the internal bridge gateway mode `isolated`. We verified host isolation and
+edge-to-app connectivity on Linux Engine 29.1.3 in WSL Ubuntu. The internal `app-net` bridge has no host IPv4 gateway. If upgrading
+an existing stack, recreate its network in a maintenance window with
+`docker compose down` followed by `docker compose up -d --build`.
+This restarts the app and discards its in-memory items.
 
 ```powershell
 Copy-Item .env.example .env    # then set API_TOKEN (see comment in .env.example)
 .\aegis.ps1 up
-curl.exe http://localhost:8080/api/health
+curl.exe --ssl-no-revoke --cacert pki\out\ca.crt https://localhost:8443/api/health
+.\aegis.ps1 ssh               # shell on the bastion as ops (lab key in pki\out)
 .\aegis.ps1 status
 .\aegis.ps1 down
 ```
@@ -29,10 +39,15 @@ Linux/WSL: `make up`, `make ps`, `make logs SVC=edge`, `make down` (mirror of `a
 
 | Container | Published on host | Notes |
 |-----------|-------------------|-------|
-| `aegis-edge` | `127.0.0.1:8080` | `nginx-unprivileged`, reverse proxy to `app:3080` |
+| `aegis-edge` | `127.0.0.1:8080`, `127.0.0.1:8443` | `nginx-unprivileged`; 8080 only redirects (308) to HTTPS 8443, which proxies `/api/` to `app:3080` |
 | `aegis-app` | - (internal only) | `node:22-alpine`, non-root, `/api/health` |
+| `aegis-bastion` | `127.0.0.1:2222` | OpenSSH key-only login as `ops`; fail2ban bans brute force; no internet egress |
 
 Host ports `3000` etc. belong to another local stack and are never used by Aegis.
+
+`up` generates a local lab CA and edge certificate in `pki/out/` on first run. How to trust,
+verify and rotate them: [`docs/tls.md`](./docs/tls.md). It also creates the lab SSH key; how to
+connect, run the brute-force demo and lift bans: [`docs/ssh.md`](./docs/ssh.md).
 
 ## Plan
 

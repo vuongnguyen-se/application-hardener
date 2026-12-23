@@ -57,41 +57,41 @@ P1 (A, everyone blocked)
 
 | Done | ID | Task | Est | Deps | Done when | Verify |
 |------|----|------|-----|------|-----------|--------|
-| [ ] | P2-01 | `pki/gen-certs.sh` + `certs` target | 1h | P1-05 | CA + leaf for `aegis.local`/`localhost`/`127.0.0.1` in `pki/out/` | `openssl verify -CAfile pki/out/ca.crt pki/out/edge.crt` |
-| [ ] | P2-02 | Hardened `nginx.conf`: TLS1.2/1.3, cipher list, limits, JSON log | 1.5h | P2-01 | `nginx -t` OK, TLS1.0/1.1 refused | `openssl s_client -connect localhost:8443 -tls1` fails |
-| [ ] | P2-03 | HTTP 8080 -> HTTPS 8443 (308) | 0.5h | P2-02 | Redirect preserves path | `curl.exe -sI http://localhost:8080/x` -> `308` |
-| [ ] | P2-04 | Header snippet included in every location | 1h | P2-02 | All 9 header checks pass, no `add_header` outside snippet | `grep -n add_header edge/` |
-| [ ] | P2-05 | Method allowlist, dotfile/scanner blocks, 1 MiB body cap | 1h | P2-02 | `/.env` 404, `TRACE` 405, 2 MiB body 413 | `curl.exe` matrix |
-| [ ] | P2-06 | Proxy to `app:3080` with `X-Forwarded-*`, `X-Request-ID`, hide upstream headers | 0.5h | P2-02 | `/api/health` 200 through edge; `X-Powered-By` absent | `curl -sk -D - https://localhost:8443/api/health` |
-| [ ] | P2-07 | Container hardening: read-only, tmpfs, cap_drop, limits, healthcheck | 0.5h | P2-06 | Container healthy, non-root | `docker exec aegis-edge id -u` -> `101` |
-| [ ] | P2-08 | `docs/tls.md` (trust CA, s_client, rotation) | 0.5h | P2-01 | Doc has real commands | review |
-| [ ] | P2-09 | Manual curl matrix in PR description | 0.25h | P2-03...07 | Table pasted with actual outputs | PR |
+| [x] | P2-01 | `pki/gen-certs.sh` + `certs` target | 1h | P1-05 | CA + leaf for `aegis.local`/`localhost`/`127.0.0.1` in `pki/out/` | `openssl verify -CAfile pki/out/ca.crt pki/out/edge.crt` |
+| [x] | P2-02 | Hardened `nginx.conf`: TLS1.2/1.3, cipher list, limits, JSON log | 1.5h | P2-01 | `nginx -t` OK, TLS1.0/1.1 refused | `openssl s_client -connect localhost:8443 -tls1` fails |
+| [x] | P2-03 | HTTP 8080 -> HTTPS 8443 (308) | 0.5h | P2-02 | Redirect preserves path | `curl.exe -sI http://localhost:8080/x` -> `308` |
+| [x] | P2-04 | Header snippet included in every location | 1h | P2-02 | All 9 header checks pass, no `add_header` outside snippet | `grep -n add_header edge/` |
+| [x] | P2-05 | Method allowlist, dotfile/scanner blocks, 1 MiB body cap | 1h | P2-02 | `/.env` 404, `TRACE` 405, 2 MiB body 413 | `curl.exe` matrix |
+| [x] | P2-06 | Proxy to `app:3080` with `X-Forwarded-*`, `X-Request-ID`, hide upstream headers | 0.5h | P2-02 | `/api/health` 200 through edge; `X-Powered-By` absent | `curl -sk -D - https://localhost:8443/api/health` |
+| [x] | P2-07 | Container hardening: read-only, tmpfs, cap_drop, limits, healthcheck | 0.5h | P2-06 | Container healthy, non-root | `docker exec aegis-edge id -u` -> `101` |
+| [x] | P2-08 | `docs/tls.md` (trust CA, s_client, rotation) | 0.5h | P2-01 | Doc has real commands | review |
+| [x] | P2-09 | Manual curl matrix in PR description | 0.25h | P2-03...07 | Table pasted with actual outputs | PR |
 
 ### Phase 3 - App Behind the Proxy (Dev B, 4h)
 
 | Done | ID | Task | Est | Deps | Done when | Verify |
 |------|----|------|-----|------|-----------|--------|
-| [ ] | P3-01 | `createServer` + routing + JSON helpers | 0.75h | P1-03 | 5 routes implemented, export + main split | `node app/server.js` starts |
-| [ ] | P3-02 | Bearer auth, `timingSafeEqual`, token never logged | 0.75h | P3-01 | 401 without token, 201 with token | `node --test` auth cases |
-| [ ] | P3-03 | 4 KiB body cap, validation, JSON-only errors | 0.75h | P3-01 | 400/413 correct, no stack traces | `node --test` validation cases |
-| [ ] | P3-04 | `X-Request-ID` / `X-Forwarded-For` behind `TRUST_PROXY` | 0.5h | P3-01 | `/api/whoami` shows both | curl through edge |
-| [ ] | P3-05 | `app/test/server.test.js` >= 10 cases | 0.75h | P3-02...04 | All green | `cd app; node --test` |
-| [ ] | P3-06 | Hardened Dockerfile (USER node, healthcheck) | 0.25h | P3-01 | Image runs as `1000` | `docker exec aegis-app id -u` |
-| [ ] | P3-07 | Compose `app` block: `expose` only, `app-net` only, read-only | 0.25h | P3-06 | Host `:3080` unreachable | `Test-NetConnection localhost -Port 3080` -> False |
-| [ ] | P3-08 | `docs/api.md` | 0.25h | P3-05 | Table matches implementation | review |
+| [x] | P3-01 | `createServer` + routing + JSON helpers | 0.75h | P1-03 | 5 routes implemented, export + main split | `node app/server.js` starts |
+| [x] | P3-02 | Bearer auth, `timingSafeEqual`, token never logged | 0.75h | P3-01 | 401 without token, 201 with token | `node --test` auth cases |
+| [x] | P3-03 | 4 KiB body cap, validation, JSON-only errors | 0.75h | P3-01 | 400/413 correct, no stack traces | `node --test` validation cases |
+| [x] | P3-04 | `X-Request-ID` / `X-Forwarded-For` behind `TRUST_PROXY` | 0.5h | P3-01 | `/api/whoami` IP and request IDs verified through Nginx (T8, loopback) | curl through edge |
+| [x] | P3-05 | `app/test/server.test.js` >= 10 cases | 0.75h | P3-02...04 | Ubuntu 53 passed, Windows 44 passed with 9 POSIX skips | `cd app; node --test` |
+| [x] | P3-06 | Hardened Dockerfile (USER node, healthcheck) | 0.25h | P3-01 | Image built, healthy, UID 1000 (T35) | `docker exec aegis-app id -u` |
+| [x] | P3-07 | Compose `app` block: `expose` only, `app-net` only, read-only | 0.25h | P3-06 | Runtime limits and isolated IPv4 bridge verified (T35/T43) | Host TCP 3080 fails on loopback and app IP, edge health returns 200 |
+| [x] | P3-08 | `docs/api.md` | 0.25h | P3-05 | HTTPS examples verified with PR #1 on PowerShell 5.1 (401/201 and GET) | T33/T36 |
 
 ### Phase 4 - Bastion & SSH (Dev A, 5h)
 
 | Done | ID | Task | Est | Deps | Done when | Verify |
 |------|----|------|-----|------|-----------|--------|
-| [ ] | P4-01 | `keys` target: ed25519 lab keypair + `authorized_keys` | 0.5h | P1-05 | Key generated once, LF endings | `Get-Content pki/out/authorized_keys` |
-| [ ] | P4-02 | `sshd_config`: key-only, no root, `AllowUsers ops`, modern crypto | 1h | P4-01 | Effective config correct | `docker exec aegis-bastion sshd -T` |
-| [ ] | P4-03 | `entrypoint.sh`: host key persistence, syslogd, tail, fail2ban, sshd | 1.25h | P4-02 | Logs reach stdout and `/var/log/auth.log` | `docker compose logs bastion` |
-| [ ] | P4-04 | `jail.local` + `aegis-log` fallback action | 0.75h | P4-03 | Jail active; fallback starts if iptables fails | `fail2ban-client status sshd` |
-| [ ] | P4-05 | Compose `bastion`: 2222, networks, caps, volumes, healthcheck | 0.5h | P4-03 | Healthy, reachable on 2222 | `ssh -p 2222 ... ops@localhost` |
-| [ ] | P4-06 | `aegis.ps1 ssh` | 0.25h | P4-05 | One command opens shell as `ops` | `.\aegis.ps1 ssh` -> `id -un` = `ops` |
-| [ ] | P4-07 | `brute-demo.ps1` + `unban` + status prints active banaction | 0.5h | P4-04 | After 5 invalid-user attempts, banned list >= 1 | `.\aegis.ps1 brute` |
-| [ ] | P4-08 | `docs/ssh.md` | 0.25h | P4-06 | Commands real, fallback explained | review |
+| [x] | P4-01 | `keys` target: ed25519 lab keypair + `authorized_keys` | 0.5h | P1-05 | Key generated once, LF endings | `Get-Content pki/out/authorized_keys` |
+| [x] | P4-02 | `sshd_config`: key-only, no root, `AllowUsers ops`, modern crypto | 1h | P4-01 | Effective config correct | `docker exec aegis-bastion sshd -T` |
+| [x] | P4-03 | `entrypoint.sh`: host key persistence, syslogd, tail, fail2ban, sshd | 1.25h | P4-02 | Logs reach stdout and `/var/log/auth.log` | `docker compose logs bastion` |
+| [x] | P4-04 | `jail.local` + `aegis-log` fallback action | 0.75h | P4-03 | Jail active; fallback starts if iptables fails | `fail2ban-client status sshd` |
+| [x] | P4-05 | Compose `bastion`: 2222, networks, caps, volumes, healthcheck | 0.5h | P4-03 | Healthy, reachable on 2222 | `ssh -p 2222 ... ops@localhost` |
+| [x] | P4-06 | `aegis.ps1 ssh` | 0.25h | P4-05 | One command opens shell as `ops` | `.\aegis.ps1 ssh` -> `id -un` = `ops` |
+| [x] | P4-07 | `brute-demo.ps1` + `unban` + status prints active banaction | 0.5h | P4-04 | After 5 invalid-user attempts, banned list >= 1 | `.\aegis.ps1 brute` |
+| [x] | P4-08 | `docs/ssh.md` | 0.25h | P4-06 | Commands real, fallback explained | review |
 
 ### Phase 5 - Audit Harness (Dev B, 8h)
 
