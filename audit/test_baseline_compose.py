@@ -84,6 +84,9 @@ def _extract_service_list_items(text: str, service: str, field: str) -> list[str
 class BaselineComposeIsolationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.text = BASELINE_COMPOSE.read_text(encoding="utf-8")
+        self.code_text = "\n".join(
+            line for line in self.text.splitlines() if not line.lstrip().startswith("#")
+        )
         self.hardened_text = HARDENED_COMPOSE.read_text(encoding="utf-8")
         self.parsed = _parse_minimal_yaml_sections(self.text)
 
@@ -100,10 +103,10 @@ class BaselineComposeIsolationTests(unittest.TestCase):
         self.assertNotIn("volumes", self.parsed)
 
         for shared_net in ("edge-net", "app-net", "mgmt-net"):
-            self.assertNotIn(shared_net, self.text)
-        self.assertNotIn("external:", self.text)
+            self.assertNotIn(shared_net, self.code_text)
+        self.assertNotIn("external:", self.code_text)
         for shared_vol in ("edge-logs", "bastion-hostkeys", "bastion-logs"):
-            self.assertNotIn(shared_vol, self.text)
+            self.assertNotIn(shared_vol, self.code_text)
 
         self.assertEqual(
             _extract_service_list_items(self.text, "edge-baseline", "networks"),
@@ -113,6 +116,58 @@ class BaselineComposeIsolationTests(unittest.TestCase):
             _extract_service_list_items(self.text, "app", "networks"),
             ["baseline-net"],
         )
+
+    def test_p6_02_2_loopback_ports_leaf_mounts_and_no_dangerous_grants(self) -> None:
+        edge_ports = _extract_service_list_items(self.text, "edge-baseline", "ports")
+        app_ports = _extract_service_list_items(self.text, "app", "ports")
+        self.assertEqual(edge_ports, ["127.0.0.1:8080:8080", "127.0.0.1:8443:8443"])
+        self.assertEqual(app_ports, ["127.0.0.1:3001:3080"])
+
+        for binding in edge_ports + app_ports:
+            self.assertTrue(binding.startswith("127.0.0.1:"), binding)
+            self.assertNotIn("0.0.0.0", binding)
+            self.assertNotIn("[::]", binding)
+
+        edge_vols = _extract_service_list_items(self.text, "edge-baseline", "volumes")
+        self.assertEqual(
+            edge_vols,
+            [
+                "./pki/out/edge.crt:/etc/nginx/pki/edge.crt:ro",
+                "./pki/out/edge.key:/etc/nginx/pki/edge.key:ro",
+            ],
+        )
+        self.assertEqual(_extract_service_list_items(self.text, "app", "volumes"), [])
+
+        for forbidden in (
+            "docker.sock",
+            "ca.key",
+            "id_ed25519",
+            "network_mode",
+            "privileged:",
+            "./pki/out:/etc/nginx/pki",
+        ):
+            self.assertNotIn(forbidden, self.code_text, f"forbidden grant found: {forbidden}")
+
+        # Same app build context and hardened runtime profile as compose.yaml.
+        services = self.parsed.get("services")
+        hardened = _parse_minimal_yaml_sections(self.hardened_text)
+        hardened_services = hardened.get("services")
+        self.assertIsInstance(services, dict)
+        self.assertIsInstance(hardened_services, dict)
+        self.assertEqual(
+            services["app"]["build"]["context"],
+            hardened_services["app"]["build"]["context"],
+        )
+        self.assertEqual(
+            services["app"]["build"]["context"],
+            "./app",
+        )
+        self.assertEqual(services["edge-baseline"]["depends_on"]["app"]["condition"], "service_healthy")
+        self.assertIn("BASELINE", services["edge-baseline"]["healthcheck"]["test"])
+        self.assertIn("http://127.0.0.1:8080/api/health", services["edge-baseline"]["healthcheck"]["test"])
+        self.assertIn("http://127.0.0.1:3080/api/health", services["app"]["healthcheck"]["test"])
+        self.assertEqual(services["edge-baseline"]["restart"], "no")
+        self.assertEqual(services["app"]["restart"], "no")
 
 
 if __name__ == "__main__":
