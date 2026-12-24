@@ -479,6 +479,77 @@ class EvidenceRunnerTests(unittest.TestCase):
             self.assertIn("hardened restore failed", msg)
             self.assertEqual((repo / "reports" / "before.json").read_text(encoding="utf-8"), "previous-good")
 
+        # R8: restore up=0 but services stopped, unhealthy, or missing port must fail and keep reports.
+        restore_bad_cases = (
+            ("stopped_after_up", "stopped"),
+            ("unhealthy_after_up", "unhealthy"),
+            ("missing_port_after_up", "missing_port"),
+        )
+        for label, flaw in restore_bad_cases:
+            with self.subTest(restore_flaw=label), tempfile.TemporaryDirectory() as tmp:
+                repo = _make_repo(Path(tmp))
+                h = _FakeHarness(hardened_running=True, baseline_ready=False)
+                orig_run = h.run_cmd
+                restore_started = {"yes": False}
+
+                def bad_restore_run(
+                    args: list[str], env: dict[str, str], timeout: float, defect: str = flaw
+                ) -> bh.ExecResult:
+                    if args[:2] == ["docker", "compose"] and "up" in args and er.HARDENED_PROJECT in args:
+                        restore_started["yes"] = True
+                        h.hardened_running = True
+                        return bh.ExecResult(0, "", "")
+                    if restore_started["yes"] and args[:3] == ["docker", "ps", "-a"] and f"project={er.HARDENED_PROJECT}" in args[4]:
+                        if defect == "stopped":
+                            return bh.ExecResult(0, "", "")
+                    res = orig_run(args, env, timeout)
+                    if restore_started["yes"] and args[:2] == ["docker", "inspect"] and "h1" in args and res.returncode == 0:
+                        items = json.loads(res.stdout)
+                        if defect == "unhealthy":
+                            items[0]["State"]["Health"]["Status"] = "unhealthy"
+                        elif defect == "missing_port":
+                            items[2]["NetworkSettings"]["Ports"] = {}
+                        return bh.ExecResult(0, json.dumps(items), "")
+                    return res
+
+                deps = h.deps()
+                deps.run_cmd = bad_restore_run
+                cfg = er.RunnerConfig(repo_root=repo, ready_timeout_seconds=0.3, poll_interval_seconds=0.1)
+                rc, msg = er.run_workflow("baseline", cfg, deps, base_env={})
+                self.assertEqual(rc, 2, f"{label}: {msg}")
+                self.assertIn("baseline not ready", msg, f"{label}: must keep original baseline error")
+                self.assertIn("hardened restore failed", msg, f"{label}: must report restore readiness error")
+                self.assertEqual((repo / "reports" / "before.json").read_text(encoding="utf-8"), "previous-good")
+                self.assertEqual((repo / "reports" / "before.md").read_text(encoding="utf-8"), "previous-good")
+
+        # Standalone baseline with restore up=0 but unhealthy must NOT publish before reports.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(hardened_running=True)
+            orig_run = h.run_cmd
+            restore_started = {"yes": False}
+
+            def unhealthy_on_restore(args: list[str], env: dict[str, str], timeout: float) -> bh.ExecResult:
+                if args[:2] == ["docker", "compose"] and "up" in args and er.HARDENED_PROJECT in args:
+                    restore_started["yes"] = True
+                    h.hardened_running = True
+                    return bh.ExecResult(0, "", "")
+                res = orig_run(args, env, timeout)
+                if restore_started["yes"] and args[:2] == ["docker", "inspect"] and "h1" in args and res.returncode == 0:
+                    items = json.loads(res.stdout)
+                    items[0]["State"]["Health"]["Status"] = "unhealthy"
+                    return bh.ExecResult(0, json.dumps(items), "")
+                return res
+
+            deps = h.deps()
+            deps.run_cmd = unhealthy_on_restore
+            cfg = er.RunnerConfig(repo_root=repo, ready_timeout_seconds=0.3, poll_interval_seconds=0.1)
+            rc, msg = er.run_workflow("baseline", cfg, deps, base_env={})
+            self.assertEqual(rc, 2, msg)
+            self.assertIn("hardened restore failed", msg)
+            self.assertEqual((repo / "reports" / "before.json").read_text(encoding="utf-8"), "previous-good")
+            self.assertEqual((repo / "reports" / "before.md").read_text(encoding="utf-8"), "previous-good")
+
     def test_r9_rejects_mismatched_or_empty_app_image_ids(self) -> None:
         cases = [
             ("different_hardened_image", "sha256:app-same", "sha256:different", "app image mismatch", False, True),

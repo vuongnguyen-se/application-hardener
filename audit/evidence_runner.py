@@ -729,8 +729,14 @@ def run_workflow(
             )
             if rest.error is not None or rest.returncode != 0:
                 restore_error = f"hardened restore failed ({rest.error or f'exit {rest.returncode}'})"
-            else:
-                hardened_restored_or_up = True
+                return
+            rest_ok, rest_reason, _ = _wait_hardened_ready(
+                cfg, active_deps, hardened_env, http_port, ssh_port
+            )
+            if not rest_ok:
+                restore_error = f"hardened restore failed ({rest_reason})"
+                return
+            hardened_restored_or_up = True
 
         try:
             # Stop hardened stack only after confirming ownership.
