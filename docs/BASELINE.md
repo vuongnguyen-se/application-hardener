@@ -9,9 +9,9 @@
 >
 > **Token isolation (R4):** `compose.baseline.yaml` requires a dedicated disposable
 > `BASELINE_API_TOKEN` (mapped into `app`'s `API_TOKEN` inside the container) and refuses to
-> fall back to hardened `API_TOKEN`. Sprint B's runner (`P6-04`) must supply that same
-> one-time `BASELINE_API_TOKEN` to the baseline audit client subprocess without logging or
-> persisting it in `.env`, reports, or snapshots.
+> fall back to hardened `API_TOKEN`. The runner (`audit/evidence_runner.py`, `P6-04`) supplies
+> that same one-time `BASELINE_API_TOKEN` to the baseline audit client subprocess without logging
+> or persisting it in `.env`, reports, or snapshots.
 
 ## 1. Input Reconciliation (P6-01.1)
 
@@ -44,7 +44,7 @@ Branch: `dev-b/feat/p06-baseline-evidence` branched from `a771cd194fb992ec70236f
 
 ### Merge / sync files carried across P4 and P5
 
-- `Makefile` and `aegis.ps1` (merged in `0b043cc`: keeps `prepare`, PKI/keys, `ssh`, `brute`, `unban`, `audit`, and placeholder `audit:baseline` exiting `2`).
+- `Makefile` and `aegis.ps1` (originally merged in `0b043cc` with a placeholder `audit:baseline` exiting `2`; on this Phase 6 branch both wrappers now invoke `audit/evidence_runner.py` for `baseline`, `audit:baseline` alias, and `evidence`).
 - `audit/checks_http.py`, `audit/test_audit.py`, `docs/AUDIT.md` (only diff between `origin/main` `edc498d` and `a771cd1`: Issue #10 item #8 HTTP 429 recovery classification).
 - When opening the Phase 6 PR, sync `dev-b/feat/p06-baseline-evidence` with `origin/main` after the `a771cd1` follow-up lands.
 
@@ -60,18 +60,20 @@ Dev A confirmed in [Issue #10 comment #7990215640](https://github.com/vuongnguye
 
 ### Live integration blockers (`BLOCKED`)
 
-Design, matrix, fixtures, Compose isolation, and offline tests are unblocked in Sprint A. Live
-end-to-end evidence collection (Sprint C) is currently **`BLOCKED`** on:
+Implementation of Sprints A–E (`P6-01`..`P6-08` code, runner, wrappers, comparator, and runbook)
+is present on this branch. Official default-port evidence collection (`.\aegis.ps1 evidence` /
+`make evidence`) and final `README.md` publication are currently **`BLOCKED`** on:
 
 1. **No generated local `.env` or `pki/out/`** (`ca.crt`, `edge.crt`, `edge.key`, `authorized_keys`) in this worktree.
-2. **Incomplete running stack**: the currently running WSL Docker stack contains `aegis-edge` (publishing `127.0.0.1:8080` only, no `8443`) and `aegis-app`, without `aegis-bastion`. Sprint A must not disturb it.
+2. **Incomplete running stack**: the currently running WSL Docker stack contains `aegis-edge` (publishing `127.0.0.1:8080` only, no `8443`) and `aegis-app`, without `aegis-bastion`. Tests must not disturb it.
 3. **P5 follow-up drift**: `a771cd1` is local only, not yet included in `origin/main` (`edc498d`), and has no 34/34 full-stack retest yet (34/34 belongs to `0b043cc`).
-4. **Sprint B–E not yet implemented**: baseline audit-mode alignment (`P6-03`), runner/wrappers (`P6-04`), live `before`/`after` capture (`P6-05`/`P6-06`), `audit/compare.py` (`P6-07`), and final README evidence table (`P6-08`).
+4. **Pending official default-port run and Dev A alignment**: `README.md` evidence block waits for default-port `reports/after.md`, `reports/score.md`, and `reports/run.json` plus Dev A confirmation on `NET-01` (`3001`) and `LOG-02` (plain-text log).
 
 ## 2. 34-ID Comparison Matrix (P6-01.2)
 
-> **Design expectation only — NOT measured data.** No `before.json`, `after.json`, or `score.md`
-> has been collected yet (deferred to Sprint C/D after Sprint B and live integration unblock).
+> **Design expectation only — NOT measured data.** No official default-port `before.json`,
+> `after.json`, or `score.md` is published in this checkout (awaiting default-port integration
+> unblock; see Section 1).
 
 Catalogue parity matches `audit/aegis_audit.py` exactly: **34 unique IDs**, total weight **96**
 (`critical`=5 × 5 = 25, `high`=3 × 16 = 48, `medium`=2 × 10 = 20, `low`=1 × 3 = 3).
@@ -147,10 +149,10 @@ No ignored file is required in Git. From a clean checkout on a **private loopbac
 
 | Windows (`aegis.ps1`) | Linux/WSL (`Makefile`) | Behavior |
 | --- | --- | --- |
-| `.\aegis.ps1 baseline` | `make baseline` | Runs preflight, stops hardened `aegis` only if running and owned, builds/runs `aegis-baseline`, collects `reports/before.{json,md}`, tears baseline down in `finally`, verifies cleanup, and restores hardened **only if it was originally running**. |
-| `.\aegis.ps1 audit:baseline` | `make audit:baseline` | Alias for `baseline`. |
-| `.\aegis.ps1 evidence` | `make evidence` | Runs the baseline phase, verifies clean teardown, starts hardened `aegis` (all 3 services healthy, same public leaf), runs hardened audit, executes `audit/compare.py`, and atomically publishes all 5 reports (`before.{json,md}`, `after.{json,md}`, `score.md`) only when every gate passes. |
-| `python audit/compare.py <run_dir>` | `python3 audit/compare.py <run_dir>` | Validates `run.json` SHA-256 receipt plus both JSON reports and writes `score.md` when delta >= 40. |
+| `.\aegis.ps1 baseline` | `make baseline` | Runs preflight (rejects conflicting `COMPOSE_PROJECT_NAME`/`COMPOSE_FILE`), pins `-p aegis` and `-p aegis-baseline`, stops hardened only if running and owned, builds/runs `aegis-baseline`, verifies binding + leaf + non-empty `app` image + real protocol evidence for all 7 mandatory fails, cleans up in `finally` (requiring TCP `refused` on `3001`), restores hardened **only if it was originally running** (and cleanup succeeded), and writes `reports/before.{json,md}` plus `reports/run.json` (`kind: "baseline_only"`, invalidating any stale pair) and `reports/runs/<run_id>/`. |
+| `.\aegis.ps1 audit:baseline` | `make audit:baseline` | Alias for `baseline` (has the same stack stop/start side effects). |
+| `.\aegis.ps1 evidence` | `make evidence` | Runs the baseline phase, verifies clean teardown, starts hardened `aegis` (all 3 services healthy, exact bindings, matching `app` image ID and leaf SHA-256), runs hardened audit, validates via `audit/compare.py`, and atomically publishes all 6 files (`before.{json,md}`, `after.{json,md}`, `score.md`, `run.json` with `kind: "evidence_pair"`) to both `reports/` and `reports/runs/<run_id>/` with byte-exact rollback on failure. On any baseline failure or `KeyboardInterrupt` after stopping hardened (and once cleanup succeeds), restores hardened without running `after` or overwriting reports. |
+| `python audit/compare.py <run_dir>` | `python3 audit/compare.py <run_dir>` | Validates `run.json` SHA-256 receipt (`evidence_pair` only, parity fields when present) plus both JSON reports (including real protocol evidence for all 7 mandatory fails) and writes `score.md` when delta >= 40. Works on both `reports/` and `reports/runs/<run_id>/`. |
 
 ### Side effects
 
@@ -160,15 +162,16 @@ No ignored file is required in Git. From a clean checkout on a **private loopbac
 - `HTTP-08` briefly exhausts the edge rate-limit burst window (wait ~22s before repeating).
 - `compose.baseline.yaml` temporarily binds `127.0.0.1:8080`, `8443`, and `3001->3080` while the
   baseline audit runs, then removes all containers and networks in `finally`.
+- Never commit `reports/*.json` or `reports/runs/` into Git.
 
 ### Exit codes
 
-| Tool / Command | `0` | `1` | `2` |
+| Tool / Command | `0` | `1` | `2` / `130` |
 | --- | --- | --- | --- |
-| `audit/aegis_audit.py` | Verdict `PASS` (or `--no-fail`) | Verdict `FAIL` (expected for valid baseline) | Invalid config, unsafe target, missing CA (hardened), crash, or write error |
-| `audit/compare.py` | Valid pair and delta >= 40 (`score.md` written) | Valid pair but delta < 40 (existing `score.md` kept) | Missing/corrupt JSON, duplicate key, bad receipt, swapped mode, missing mandatory fail, critical/high skip, or I/O error |
-| `baseline` / `audit:baseline` | Valid baseline `FAIL` (all 7 mandatory IDs) + verified cleanup (+ restore if originally running) | Baseline completed without expected `FAIL` / mandatory evidence | Preflight, lock, Docker, cleanup, or restore failure |
-| `evidence` | Valid baseline + verified cleanup + hardened `PASS` (no critical/high skip) + delta >= 40 + all 5 files published | Audit, coverage, or delta gate failed (existing reports kept) | Preflight, lock, Docker, cleanup, leaf mismatch, or I/O failure |
+| `audit/aegis_audit.py` | Verdict `PASS` (or `--no-fail`) | Verdict `FAIL` (expected for valid baseline) | `2`: invalid config, unsafe target, missing CA (hardened), crash, or write error |
+| `audit/compare.py` | Valid pair and delta >= 40 (`score.md` written) | Valid pair but delta < 40 (existing `score.md` kept) | `2`: missing/corrupt JSON, duplicate key, bad/standalone receipt, swapped mode, missing or non-conclusive mandatory fail, critical/high skip, or I/O error |
+| `baseline` / `audit:baseline` | Valid baseline `FAIL` (all 7 mandatory IDs with protocol evidence) + verified cleanup (+ restore if originally running) | Baseline completed without expected `FAIL` / mandatory evidence | `2`: preflight, lock, Docker, cleanup, or restore failure; `130`: `KeyboardInterrupt` (after cleanup/safe restore) |
+| `evidence` | Valid baseline + verified cleanup + hardened `PASS` (matching `app` image & leaf, no critical/high skip) + delta >= 40 + all 6 files published | Audit, coverage, evidence, or delta gate failed (existing reports kept) | `2`: preflight, lock, Docker, cleanup, image/leaf mismatch, publish/UTF-8, or I/O failure; `130`: `KeyboardInterrupt` (after cleanup/safe restore) |
 
 ## 5. Teardown Proof and Recovery After an Interrupted Run
 

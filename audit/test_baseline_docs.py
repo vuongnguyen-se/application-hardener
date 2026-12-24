@@ -84,6 +84,11 @@ class BaselineInputsDocTests(unittest.TestCase):
             "Do not populate `README.md` with hand-written numbers",
         ):
             self.assertIn(marker, self.text, f"missing runbook section/marker: {marker}")
+        self.assertNotIn("Sprint B–E not yet implemented", self.text)
+        self.assertNotIn("placeholder `audit:baseline` exiting `2`.", self.text)
+        self.assertIn("baseline_only", self.text)
+        self.assertIn("evidence_pair", self.text)
+        self.assertIn("COMPOSE_PROJECT_NAME", self.text)
 
     def test_p6_01_2_matrix_matches_p5_catalogue_and_mandatory_ids(self) -> None:
         registry = aegis_audit.build_default_registry()
