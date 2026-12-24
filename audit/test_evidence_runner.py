@@ -597,6 +597,88 @@ class EvidenceRunnerTests(unittest.TestCase):
             self.assertIn("inconclusive", msg)
             self.assertFalse(any("up" in c or "down" in c for c in h.calls))
 
+    def test_r13_invalid_utf8_and_midway_write_failure_preserve_all_prior_bytes(self) -> None:
+        names = ("before.json", "before.md", "after.json", "after.md", "score.md")
+        for corrupt_name in names:
+            with self.subTest(corrupt=corrupt_name), tempfile.TemporaryDirectory() as tmp:
+                stage = Path(tmp) / "stage"
+                dest = Path(tmp) / "dest"
+                stage.mkdir()
+                dest.mkdir()
+                sources = []
+                prior = {}
+                for name in names:
+                    src = stage / name
+                    dst = dest / name
+                    src.write_bytes(b"\xff" if name == corrupt_name else b"new-content\n")
+                    old_bytes = b"\xffold-" + name.encode("ascii")
+                    dst.write_bytes(old_bytes)
+                    prior[name] = old_bytes
+                    sources.append((src, dst))
+                ok, err = er._atomic_publish(sources)
+                self.assertFalse(ok)
+                self.assertIn("invalid UTF-8", err or "")
+                for name in names:
+                    self.assertEqual((dest / name).read_bytes(), prior[name], f"{name} must stay untouched")
+
+        # Midway write failure rolls back already-written files byte-for-byte.
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "stage"
+            dest = Path(tmp) / "dest"
+            stage.mkdir()
+            dest.mkdir()
+            sources = []
+            prior = {}
+            for name in names:
+                src = stage / name
+                dst = dest / name
+                src.write_bytes(b"new-" + name.encode("ascii"))
+                old_bytes = b"\xffold-" + name.encode("ascii")
+                dst.write_bytes(old_bytes)
+                prior[name] = old_bytes
+                sources.append((src, dst))
+
+            orig_writer = er._atomic_write_bytes
+            calls = {"n": 0}
+
+            def flaky_writer(path: Path, data: bytes) -> None:
+                calls["n"] += 1
+                if calls["n"] == 4:
+                    raise OSError("disk full")
+                orig_writer(path, data)
+
+            er._atomic_write_bytes = flaky_writer
+            try:
+                ok, err = er._atomic_publish(sources)
+            finally:
+                er._atomic_write_bytes = orig_writer
+
+            self.assertFalse(ok)
+            self.assertIn("publish failed", err or "")
+            for name in names:
+                self.assertEqual((dest / name).read_bytes(), prior[name], f"{name} must roll back byte-for-byte")
+
+        # Full workflow with corrupt after.md returns exit 2, keeps all 5 files, releases lock.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness()
+            orig_run = h.run_cmd
+
+            def corrupt_after_md(args: list[str], env: dict[str, str], timeout: float) -> bh.ExecResult:
+                res = orig_run(args, env, timeout)
+                if len(args) > 2 and args[1].endswith("aegis_audit.py") and "--mode" in args and args[args.index("--mode") + 1] == "hardened":
+                    Path(args[args.index("--md") + 1]).write_bytes(b"\xff")
+                return res
+
+            deps = h.deps()
+            deps.run_cmd = corrupt_after_md
+            rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), deps, base_env={})
+            self.assertEqual(rc, 2)
+            self.assertIn("invalid UTF-8", msg)
+            self.assertFalse((repo / "reports" / er.LOCK_FILENAME).exists())
+            for name in names:
+                self.assertEqual((repo / "reports" / name).read_bytes(), b"previous-good", name)
+
 
 if __name__ == "__main__":
     unittest.main()

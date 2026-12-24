@@ -343,28 +343,69 @@ def _wait_hardened_ready(
             return False, f"hardened readiness timeout: {reason}", services
 
 
-def _atomic_publish(sources: list[tuple[Path, Path]]) -> tuple[bool, str | None]:
-    """Publish staged files into destination paths, rolling back on write failure."""
-    backups: dict[Path, bytes | None] = {}
-    written: list[Path] = []
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
     try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
+def _atomic_publish(sources: list[tuple[Path, Path]]) -> tuple[bool, str | None]:
+    """Validate/preload all sources as strict UTF-8 bytes, then write atomically with byte rollback."""
+    payloads: list[tuple[Path, bytes]] = []
+    backups: dict[Path, bytes | None] = {}
+    try:
+        for src, dst in sources:
+            if not src.is_file():
+                return False, f"publish source missing ({src.name})"
+            raw = src.read_bytes()
+            raw.decode("utf-8")
+            payloads.append((dst, raw))
         for _, dst in sources:
             dst.parent.mkdir(parents=True, exist_ok=True)
             backups[dst] = dst.read_bytes() if dst.is_file() else None
-        for src, dst in sources:
-            p5.atomic_write_text(dst, src.read_text(encoding="utf-8"))
+    except UnicodeDecodeError:
+        return False, "publish failed (invalid UTF-8 in staged artifact)"
+    except Exception as exc:
+        return False, f"publish failed before write ({type(exc).__name__})"
+
+    written: list[Path] = []
+    try:
+        for dst, raw in payloads:
+            _atomic_write_bytes(dst, raw)
             written.append(dst)
         return True, None
-    except OSError as exc:
+    except Exception as exc:
+        rollback_errors: list[str] = []
         for dst in reversed(written):
             prev = backups.get(dst)
             try:
                 if prev is None:
                     dst.unlink(missing_ok=True)
                 else:
-                    p5.atomic_write_text(dst, prev.decode("utf-8"))
-            except OSError:
-                pass
+                    _atomic_write_bytes(dst, prev)
+            except Exception as rb_exc:
+                rollback_errors.append(f"{dst.name}:{type(rb_exc).__name__}")
+        if rollback_errors:
+            return False, f"publish failed ({type(exc).__name__}); rollback failed ({','.join(rollback_errors)})"
         return False, f"publish failed ({type(exc).__name__})"
 
 
