@@ -181,6 +181,45 @@ class CompareTests(unittest.TestCase):
         _, delta = compare.compare_reports(_make_report("baseline"), self.after)
         self.assertEqual(delta, 40)
 
+    def test_r10_rejects_contradictory_semantic_values_in_mandatory_evidence(self) -> None:
+        contradictory = (
+            ("HTTP-04", "expected 405 for disallowed methods; got TRACE /api/health=405"),
+            ("HTTP-04", "expected 405 for disallowed methods; got TRACE /api/health=200, PUT /api/items=405"),
+            ("HTTP-04", "expected 405 for disallowed methods; got TRACE /api/health=429"),
+            ("HTTP-01", "expected 308 redirect on plain HTTP, got 308"),
+            ("HTTP-01", "308 redirect port mismatch: got 8443, expected 8443 (https://localhost:8443/)"),
+            ("HTTP-01", "308 redirect did not preserve path/query: got /a?x=1, expected /a?x=1"),
+            ("HTTP-01", "redirect Location is not https:// (https://localhost:8443/)"),
+            ("HDR-01", "0/0 responses failed: missing Strict-Transport-Security"),
+            ("HDR-01", "2/1 responses failed: missing Strict-Transport-Security"),
+            ("HDR-01", "1/1 responses failed: HSTS max-age=31536000 < 15552000"),
+            ("HDR-01", "1/1 responses failed: duplicate Strict-Transport-Security headers (1)"),
+            ("HDR-08", "0/1 responses failed: Server exposes version: nginx/1.27.5"),
+            ("HDR-08", "1/1 responses failed: Server exposes version: nginx"),
+            ("TLS-01", "server accepted deprecated TLSv1.0 (TLSv1)"),
+            ("TLS-02", "server accepted deprecated TLSv1.1 (TLSv1.1)"),
+        )
+        for req_id, bad_ev in contradictory:
+            with self.subTest(id=req_id, evidence=bad_ev):
+                bad_before = _make_report("baseline", evidence_overrides={req_id: bad_ev})
+                with self.assertRaisesRegex(compare.InvalidPair, "non-conclusive baseline evidence"):
+                    compare.compare_reports(bad_before, self.after)
+
+        valid_variants = (
+            ("HTTP-01", "308 redirect port mismatch: got 443, expected 8443 (https://localhost/)"),
+            ("HTTP-01", "308 redirect did not preserve path/query: got /, expected /aegis-redirect-check?x=1"),
+            ("HTTP-01", "redirect Location is not https:// (http://localhost:8080/)"),
+            ("HTTP-01", "308 response missing Location header"),
+            ("HDR-01", "2/4 responses failed: /a (200): HSTS max-age=60 < 15552000"),
+            ("HDR-01", "1/2 responses failed: /a (200): duplicate Strict-Transport-Security headers (2)"),
+            ("HTTP-04", "expected 405 for disallowed methods; got TRACE /api/health=200, PUT /api/items=404"),
+        )
+        for req_id, ok_ev in valid_variants:
+            with self.subTest(valid_id=req_id, evidence=ok_ev):
+                ok_before = _make_report("baseline", evidence_overrides={req_id: ok_ev})
+                _, delta = compare.compare_reports(ok_before, self.after)
+                self.assertEqual(delta, 40)
+
     def test_rejects_hardened_critical_skip_high_skip_high_fail_and_all_skip(self) -> None:
         for bad_changes in (
             {"NET-01": "skip"},  # critical skip

@@ -38,18 +38,22 @@ INFRA_ERROR_MARKERS = (
     "inconclusive",
     "os_error",
 )
+MIN_HSTS_MAX_AGE = 15_552_000
+HDR_SUMMARY_RE = re.compile(r"^(\d+)/(\d+) responses failed:\s*(.+)$")
+HDR_DUP_HSTS_RE = re.compile(r"duplicate Strict-Transport-Security headers \((\d+)\)")
+HDR_LOW_HSTS_RE = re.compile(r"HSTS max-age=(\d+) < (\d+)")
+HDR_SERVER_VAL_RE = re.compile(r"Server exposes version:\s*(\S+)")
+SERVER_VERSION_RE = re.compile(r"(?:/|\s)v?\d+(?:\.\d+)*|\d+\.\d+")
+HTTP_01_STATUS_RE = re.compile(r"^expected 308 redirect on plain HTTP, got (\d{3})\b")
+HTTP_01_SCHEME_RE = re.compile(r"^redirect Location is not https:// \((.+)\)$")
+HTTP_01_PORT_RE = re.compile(r"^308 redirect port mismatch: got (\d+), expected (\d+)\b")
+HTTP_01_PATH_RE = re.compile(r"^308 redirect did not preserve path/query: got (\S+), expected (\S+)\b")
+HTTP_04_PREFIX_RE = re.compile(r"^expected 405 for disallowed methods; got (.+)$")
+HTTP_04_ENTRY_RE = re.compile(r"^(?:TRACE|PUT|DELETE) /\S+=(\d{3})$")
 MANDATORY_BASELINE_EVIDENCE_PATTERNS: dict[str, re.Pattern[str]] = {
     "NET-02": re.compile(r"^app port 3001 is reachable on (?:localhost|127\.0\.0\.1|::1)\b"),
-    "TLS-01": re.compile(r"^server accepted deprecated TLSv1\.0 \(TLSv1\b"),
-    "TLS-02": re.compile(r"^server accepted deprecated TLSv1\.1 \(TLSv1\.1\b"),
-    "HDR-01": re.compile(
-        r"^\d+/\d+ responses failed:.*(?:missing Strict-Transport-Security|HSTS max-age=|duplicate Strict-Transport-Security|invalid HSTS directive)"
-    ),
-    "HDR-08": re.compile(r"^\d+/\d+ responses failed:.*Server exposes version:\s*\S+"),
-    "HTTP-01": re.compile(
-        r"^(?:expected 308 redirect on plain HTTP, got \d{3}\b|308 redirect (?:port mismatch|did not preserve)|redirect Location is not https://)"
-    ),
-    "HTTP-04": re.compile(r"^expected 405 for disallowed methods; got (?:TRACE|PUT|DELETE) /\S+=\d{3}\b"),
+    "TLS-01": re.compile(r"^server accepted deprecated TLSv1\.0 \(TLSv1 \S+\)"),
+    "TLS-02": re.compile(r"^server accepted deprecated TLSv1\.1 \(TLSv1\.1 \S+\)"),
 }
 MIN_SCORE_DELTA = 40
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -85,8 +89,83 @@ def load_json_strict(raw: bytes) -> object:
         raise InvalidPair("invalid JSON") from exc
 
 
+def _valid_hdr_counts(evidence: str) -> str | None:
+    match = HDR_SUMMARY_RE.match(evidence)
+    if not match:
+        return None
+    failed = int(match.group(1))
+    total = int(match.group(2))
+    if total < 1 or failed < 1 or failed > total:
+        return None
+    return match.group(3)
+
+
+def _mandatory_evidence_ok(check_id: str, evidence: str) -> bool:
+    if check_id in MANDATORY_BASELINE_EVIDENCE_PATTERNS:
+        return bool(MANDATORY_BASELINE_EVIDENCE_PATTERNS[check_id].search(evidence))
+    if check_id == "HDR-01":
+        detail = _valid_hdr_counts(evidence)
+        if detail is None:
+            return False
+        if any(
+            token in detail
+            for token in (
+                "missing Strict-Transport-Security",
+                "Strict-Transport-Security missing max-age",
+                "Strict-Transport-Security has duplicate max-age directives",
+                "invalid HSTS directive:",
+            )
+        ):
+            return True
+        dup = HDR_DUP_HSTS_RE.search(detail)
+        if dup and int(dup.group(1)) >= 2:
+            return True
+        low = HDR_LOW_HSTS_RE.search(detail)
+        return bool(low and int(low.group(2)) == MIN_HSTS_MAX_AGE and int(low.group(1)) < int(low.group(2)))
+    if check_id == "HDR-08":
+        detail = _valid_hdr_counts(evidence)
+        if detail is None:
+            return False
+        srv = HDR_SERVER_VAL_RE.search(detail)
+        return bool(srv and SERVER_VERSION_RE.search(srv.group(1)))
+    if check_id == "HTTP-01":
+        if evidence == "308 response missing Location header":
+            return True
+        st = HTTP_01_STATUS_RE.match(evidence)
+        if st:
+            code = int(st.group(1))
+            return 100 <= code <= 599 and code != 308
+        sch = HTTP_01_SCHEME_RE.match(evidence)
+        if sch:
+            loc = sch.group(1).strip().lower()
+            return bool(loc) and not loc.startswith("https://")
+        pm = HTTP_01_PORT_RE.match(evidence)
+        if pm:
+            return int(pm.group(1)) != int(pm.group(2))
+        pa = HTTP_01_PATH_RE.match(evidence)
+        if pa:
+            return pa.group(1) != pa.group(2)
+        return False
+    if check_id == "HTTP-04":
+        match = HTTP_04_PREFIX_RE.match(evidence)
+        if not match:
+            return False
+        entries = [part.strip() for part in match.group(1).split(",") if part.strip()]
+        if not entries:
+            return False
+        for entry in entries:
+            em = HTTP_04_ENTRY_RE.match(entry)
+            if not em:
+                return False
+            code = int(em.group(1))
+            if not (100 <= code <= 599) or code in (405, 429):
+                return False
+        return True
+    return False
+
+
 def validate_mandatory_baseline_evidence(index: dict[str, p5.CheckResult]) -> None:
-    """Reject infrastructure/timeout/client errors masquerading as real baseline failures (R10)."""
+    """Reject infrastructure/timeout/client errors and contradictory values in baseline fails (R10)."""
     for check_id in sorted(REQUIRED_BASELINE_FAIL_IDS):
         result = index[check_id]
         _require(result.status == "fail", "required failures")
@@ -94,8 +173,10 @@ def validate_mandatory_baseline_evidence(index: dict[str, p5.CheckResult]) -> No
         lower = evidence.lower()
         for marker in INFRA_ERROR_MARKERS:
             _require(marker not in lower, f"non-conclusive baseline evidence ({check_id})")
-        pattern = MANDATORY_BASELINE_EVIDENCE_PATTERNS[check_id]
-        _require(bool(pattern.search(evidence)), f"non-conclusive baseline evidence ({check_id})")
+        _require(
+            _mandatory_evidence_ok(check_id, evidence),
+            f"non-conclusive baseline evidence ({check_id})",
+        )
 
 
 def validate_report(report: object, mode: str) -> dict[str, p5.CheckResult]:
