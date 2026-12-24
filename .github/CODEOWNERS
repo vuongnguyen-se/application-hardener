@@ -1,8 +1,8 @@
 # Cross-review: each lane is reviewed by the OTHER developer.
 # Dev A = vuongnguyen-se (edge / bastion / docs / CI-infra)
 # Dev B = NguyenTrung1375 (app / audit / evidence / release)
-# GitHub auto-requests these reviewers. On the free private plan this is a
-# request, not a block - the merge rule is enforced by process (see docs/CONTRIBUTING.md).
+# GitHub auto-requests these reviewers. main currently has no branch protection, so this
+# is a request, not a block - the merge rule is kept by process (see docs/CONTRIBUTING.md).
 
 # Default: shared files, both developers review
 *                    @vuongnguyen-se @NguyenTrung1375

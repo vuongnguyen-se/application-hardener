@@ -93,12 +93,13 @@ Paste into every PR (also in `.github/pull_request_template.md`):
 
 ## How the review rule is enforced
 
-The repo is private on a free GitHub plan, so branch protection cannot block a merge. The rule
-is kept by process: CODEOWNERS requests the reviewer, the PR template carries the checklist,
-and both developers agree not to push to `main` or merge their own PR.
+The repo is public, and GitHub Free allows branch protection on public repos, but `main` is
+currently **unprotected**: GitHub does not block a direct push or a self-merge. Until that
+changes, the rule is kept by process: CODEOWNERS requests the reviewer, the PR template carries
+the checklist, and both developers agree not to push to `main` or merge their own PR.
 
-If the repo moves to GitHub Pro (or becomes public), protect `main`: require a PR, one
-approving review from Code Owners, green CI, and no bypass.
+To enforce it, a repo admin protects `main`: require a PR, one approving review from Code
+Owners, green CI, and no bypass. Then update this section.
 
 ## Security
 
