@@ -613,8 +613,10 @@ def run_workflow(
         secrets_list.append(baseline_token)
 
         # --- Isolated staging directory ---
+        started_at_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(4)
         stage_dir = Path(tempfile.mkdtemp(prefix=f"aegis-{mode}-{run_id}-"))
+        archive_dir = reports_dir / "runs" / run_id
         git_sha = _git_sha(active_deps, cfg.repo_root, env)
 
         sanitized_base = {
@@ -778,9 +780,26 @@ def run_workflow(
                 if restore_error is not None:
                     return fail(2, restore_error)
 
+                standalone_receipt = {
+                    "kind": "baseline_only",
+                    "run_id": run_id,
+                    "started_at_utc": started_at_utc,
+                    "completed_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "git_sha": git_sha,
+                    "tool": {"name": p5.TOOL_NAME, "version": p5.TOOL_VERSION},
+                    "leaf_cert_sha256": baseline_leaf_sha,
+                    "baseline_leaf_sha256": baseline_leaf_sha,
+                    "baseline_app_image": baseline_app_image,
+                    "before.json": hashlib.sha256(before_json.read_bytes()).hexdigest(),
+                }
+                p5.atomic_write_text(receipt_path, json.dumps(standalone_receipt, indent=2) + "\n")
                 pub_ok, pub_err = _atomic_publish([
                     (before_json, reports_dir / "before.json"),
                     (before_md, reports_dir / "before.md"),
+                    (receipt_path, reports_dir / "run.json"),
+                    (before_json, archive_dir / "before.json"),
+                    (before_md, archive_dir / "before.md"),
+                    (receipt_path, archive_dir / "run.json"),
                 ])
                 if not pub_ok:
                     return fail(2, pub_err or "failed to publish baseline reports")
@@ -855,10 +874,15 @@ def run_workflow(
                 return fail(1, f"hardened report validation failed ({exc})")
 
             receipt = {
+                "kind": "evidence_pair",
                 "run_id": run_id,
-                "started_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "started_at_utc": started_at_utc,
+                "completed_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "git_sha": git_sha,
+                "tool": {"name": p5.TOOL_NAME, "version": p5.TOOL_VERSION},
                 "leaf_cert_sha256": baseline_leaf_sha,
+                "baseline_leaf_sha256": baseline_leaf_sha,
+                "hardened_leaf_sha256": hardened_leaf,
                 "baseline_app_image": baseline_app_image,
                 "hardened_app_image": hardened_app_image,
                 "before.json": hashlib.sha256(before_json.read_bytes()).hexdigest(),
@@ -876,11 +900,18 @@ def run_workflow(
                 (after_json, reports_dir / "after.json"),
                 (after_md, reports_dir / "after.md"),
                 (score_md, reports_dir / "score.md"),
+                (receipt_path, reports_dir / "run.json"),
+                (before_json, archive_dir / "before.json"),
+                (before_md, archive_dir / "before.md"),
+                (after_json, archive_dir / "after.json"),
+                (after_md, archive_dir / "after.md"),
+                (score_md, archive_dir / "score.md"),
+                (receipt_path, archive_dir / "run.json"),
             ])
             if not pub_ok:
                 return fail(2, pub_err or "failed to publish evidence artifacts")
 
-            return fail(0, f"evidence captured and compared (run_id={run_id}, git_sha={git_sha[:7]}, all 5 artifacts published)")
+            return fail(0, f"evidence captured and compared (run_id={run_id}, git_sha={git_sha[:7]}, all 5 artifacts and run.json published)")
         except KeyboardInterrupt:
             interrupted_error = "interrupted by user (KeyboardInterrupt)"
         except Exception as exc:

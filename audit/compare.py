@@ -244,6 +244,22 @@ def _load_verified_pair(run_dir: Path) -> tuple[object, object]:
     assert isinstance(receipt, dict)
     run_id = receipt.get("run_id")
     _require(isinstance(run_id, str) and bool(run_id.strip()), "run_id")
+    kind = receipt.get("kind")
+    if kind is not None:
+        _require(kind == "evidence_pair", "standalone baseline receipt")
+    for left_key, right_key, reason in (
+        ("baseline_app_image", "hardened_app_image", "app image mismatch"),
+        ("baseline_leaf_sha256", "hardened_leaf_sha256", "leaf mismatch"),
+    ):
+        if left_key in receipt or right_key in receipt:
+            left_val = receipt.get(left_key)
+            right_val = receipt.get(right_key)
+            _require(
+                isinstance(left_val, str) and bool(left_val.strip())
+                and isinstance(right_val, str) and bool(right_val.strip())
+                and left_val == right_val,
+                reason,
+            )
 
     reports: list[object] = []
     for name in ("before.json", "after.json"):

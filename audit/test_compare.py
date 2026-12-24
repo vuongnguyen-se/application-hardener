@@ -217,6 +217,20 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(len(diff_lines), 1)
         self.assertIn("Generated (UTC)", diff_lines[0][0])
 
+    def test_r14_rejects_standalone_receipt_and_mismatched_parity_metadata(self) -> None:
+        self._stage()
+        receipt = json.loads((self.root / "run.json").read_text(encoding="utf-8"))
+        for bad_patch, expected_err in (
+            ({"kind": "baseline_only"}, "standalone baseline receipt"),
+            ({"baseline_app_image": "sha256:a", "hardened_app_image": "sha256:b"}, "app image mismatch"),
+            ({"baseline_leaf_sha256": "a" * 64, "hardened_leaf_sha256": "b" * 64}, "leaf mismatch"),
+        ):
+            with self.subTest(patch=bad_patch):
+                patched = {**receipt, **bad_patch}
+                (self.root / "run.json").write_text(json.dumps(patched), encoding="utf-8")
+                msg = self._run_cli(2)
+                self.assertIn(expected_err, msg)
+
 
 if __name__ == "__main__":
     unittest.main()

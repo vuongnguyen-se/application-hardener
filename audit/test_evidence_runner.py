@@ -679,6 +679,53 @@ class EvidenceRunnerTests(unittest.TestCase):
             for name in names:
                 self.assertEqual((repo / "reports" / name).read_bytes(), b"previous-good", name)
 
+    def test_r14_persists_receipt_archive_and_invalidates_stale_pair(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h_ev = _FakeHarness(hardened_running=True)
+            rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), h_ev.deps(), base_env={})
+            self.assertEqual(rc, 0, msg)
+
+            reports = repo / "reports"
+            receipt = json.loads((reports / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(receipt["kind"], "evidence_pair")
+            self.assertIn("started_at_utc", receipt)
+            self.assertIn("completed_at_utc", receipt)
+            self.assertLessEqual(receipt["started_at_utc"], receipt["completed_at_utc"])
+            self.assertEqual(receipt["tool"], {"name": p5.TOOL_NAME, "version": p5.TOOL_VERSION})
+            self.assertEqual(receipt["baseline_app_image"], receipt["hardened_app_image"])
+            self.assertEqual(receipt["baseline_leaf_sha256"], receipt["hardened_leaf_sha256"])
+
+            # Re-comparing the published reports directory reproduces identical score.md.
+            original_score = (reports / "score.md").read_text(encoding="utf-8")
+            recheck_out = Path(tmp) / "recheck.md"
+            self.assertEqual(compare.main([str(reports), "--out", str(recheck_out)]), 0)
+            self.assertEqual(recheck_out.read_text(encoding="utf-8"), original_score)
+
+            # Archive directory under reports/runs/<run_id>/ also reproduces identical score.md.
+            ev_archive = reports / "runs" / receipt["run_id"]
+            self.assertTrue((ev_archive / "run.json").is_file())
+            arch_out = Path(tmp) / "arch.md"
+            self.assertEqual(compare.main([str(ev_archive), "--out", str(arch_out)]), 0)
+            self.assertEqual(arch_out.read_text(encoding="utf-8"), original_score)
+
+            # Standalone baseline marks reports/run.json as baseline_only so stale mixed pairs are rejected.
+            h_base = _FakeHarness(hardened_running=True)
+            rc2, msg2 = er.run_workflow("baseline", er.RunnerConfig(repo_root=repo), h_base.deps(), base_env={})
+            self.assertEqual(rc2, 0, msg2)
+            base_receipt = json.loads((reports / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(base_receipt["kind"], "baseline_only")
+            self.assertEqual(compare.main([str(reports), "--out", str(Path(tmp) / "stale.md")]), 2)
+
+            # Earlier evidence archive stays valid and intact.
+            self.assertEqual(compare.main([str(ev_archive), "--out", str(Path(tmp) / "ev2.md")]), 0)
+
+            # Tampering with published file invalidates archive comparison.
+            (ev_archive / "after.json").write_text(
+                (ev_archive / "after.json").read_text(encoding="utf-8") + "\n", encoding="utf-8"
+            )
+            self.assertEqual(compare.main([str(ev_archive), "--out", str(Path(tmp) / "tampered.md")]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
