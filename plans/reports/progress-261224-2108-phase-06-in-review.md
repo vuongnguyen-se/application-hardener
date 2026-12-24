@@ -49,7 +49,9 @@ Task board: unchanged at 33/70 ticked on `main`. P6-01..07 are done in code but 
 2. Fix the PR #9 items. The private reporting setting still needs a repo admin.
 3. Push the CI workflow from the other device.
 
-## Open questions
+## Decisions
 
-- Should the README evidence numbers come from the Linux run in this review (33 → 100) or from
-  a fresh WSL run by Dev B?
+- The README evidence block uses Dev A's clean Linux run (33 → 100, rerun with the same
+  result). The section and the three generated reports are on `dev-a/docs/p06-readme-evidence`
+  (`b5bfe46`, on top of `279457d`), for Dev B to fast-forward into the Phase 6 branch. See the
+  issue #14 comment.
