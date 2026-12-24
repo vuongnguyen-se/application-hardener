@@ -209,7 +209,36 @@ lab and no unrelated process owns the configured ports. Compare
 in the error. Stop if they differ. Otherwise set `APP_IMAGE` to that tag in a
 temporary shell and run `docker compose -p aegis -f compose.yaml up -d --no-build --pull never`.
 Check all three services, bindings and `docker inspect --format '{{.Image}}' aegis-app`
-before removing the recovery tag. A forced process kill may require manual recovery.
+before considering removal of the recovery tag. Keep it while any container still
+references it. A forced process kill may require manual recovery.
+
+### Runner image retention (R21)
+
+A normal evidence run retains one current `aegis-app-run:<run-id>` tag and no
+historical builds. A standalone restore can instead leave the current container
+using `aegis-app-restore:<run-id>`. The next verified replacement retires unused
+aliases, including when several run tags resolve to the same image ID. Archives
+retain image IDs for comparison and do not pin Docker images.
+
+- The runner checks that generated tags are free before building or tagging.
+  Under the workflow lock it records eligible tag/ID pairs in the local user's
+  `~/.aegis/image-tags/<scope>.json`. The scope covers daemon ID, checkout,
+  reports directory and project. Keep this file private and local. A different
+  user, Windows/WSL home, checkout or daemon has independent ownership records.
+- Only after verified hardened readiness or recovery may the runner retire
+  historical tags. Otherwise it considers only disposable tags from this run.
+  Unresolved recovery tags stay outside automatic collection until an operator
+  verifies recovery and removes the unreferenced tag manually.
+- All projects' running and stopped container image references are checked.
+  Only an exact recorded tag still resolving to the recorded ID is eligible.
+  Removal uses the tag with `docker image rm --no-prune`. It never forces
+  removal or deletes by image ID. Missing or reassigned tags lose ownership.
+- Unknown tags, including pre-R21 tags, are never adopted by name. Missing or
+  invalid records, interrupted builds without a matching ID and unavailable
+  Docker checks can leave tags behind. Failed removals warn on stderr without
+  changing workflow results. Recorded candidates are retried on a later verified
+  run. Avoid concurrent external retagging or container creation in the lab
+  because Docker checks and removal are separate operations.
 
 ## 6. Offline Verification and `README.md` Draft Block (P6-08.2)
 

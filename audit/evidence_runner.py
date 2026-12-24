@@ -519,6 +519,63 @@ def _cleanup_baseline(
     return True, None
 
 
+def _retire_app_tags(
+    deps: RunnerDeps, env: dict[str, str], scope: str, created: dict[str, str],
+    active: str | None, sweep_previous: bool,
+) -> None:
+    """Called under the workflow lock. Unresolved recovery pins never enter this ledger."""
+    ledger = Path.home() / ".aegis" / "image-tags" / f"{scope}.json"
+    owned = json.loads(ledger.read_bytes()) if ledger.exists() else {}
+    if not isinstance(owned, dict):
+        raise ValueError("invalid tag ledger")
+    owned.update(created)
+    if not all(
+        re.fullmatch(r"aegis-app-(?:run|restore):[0-9]{8}t[0-9]{6}z-[0-9a-f]{8}", tag)
+        and isinstance(image, str) and image.startswith("sha256:") and len(image) > 7
+        for tag, image in owned.items()
+    ):
+        raise ValueError("invalid tag ledger")
+
+    def save() -> None:
+        _atomic_write_bytes(ledger, json.dumps(owned, sort_keys=True).encode("utf-8"))
+
+    # Persist first so a daemon outage or failed removal can be retried later.
+    save()
+    candidates = set(owned if sweep_previous else created)
+    if active is not None:
+        candidates.discard(active)
+    if not candidates:
+        return
+    # Include stopped containers from all projects. Request only image references.
+    refs = deps.run_cmd(
+        ["docker", "container", "ls", "--all", "--no-trunc", "--format", "{{.Image}}"], env, 15.0
+    )
+    if refs.error or refs.returncode:
+        raise RuntimeError("cannot list image references")
+    used = set(refs.stdout.splitlines())
+    if any(not ref.strip() or ref in ("<none>", "<no value>") for ref in used):
+        raise ValueError("unknown image reference")
+    for tag in sorted(candidates):
+        expected = owned[tag]
+        check = deps.run_cmd(["docker", "image", "ls", "--no-trunc", "-q", tag], env, 15.0)
+        if check.error or check.returncode:
+            raise RuntimeError("cannot verify image tag")
+        actual = check.stdout.strip()
+        if actual != expected:
+            # Missing or reassigned tags are no longer ours, even on a later run.
+            del owned[tag]
+            continue
+        aliases = {tag, "docker.io/" + tag, "docker.io/library/" + tag, "library/" + tag}
+        if used.intersection(aliases | {expected, expected[7:], expected[7:19]}):
+            continue
+        result = deps.run_cmd(["docker", "image", "rm", "--no-prune", tag], env, 15.0)
+        if not result.error and result.returncode == 0:
+            del owned[tag]
+        else:
+            print(f"WARNING: image tag removal deferred ({tag})", file=sys.stderr)
+    save()
+
+
 def run_workflow(
     mode: str,
     cfg: RunnerConfig,
@@ -540,7 +597,10 @@ def run_workflow(
     def fail(code: int, message: str) -> tuple[int, str]:
         return code, _sanitize(message, secrets_list)
 
-    temporary_tags: set[str] = set()
+    created_tags: dict[str, str] = {}
+    active_tag = None
+    sweep_previous = False
+    build_iid = None
     try:
         write_err = _check_write_access(reports_dir)
         if write_err is not None:
@@ -550,9 +610,16 @@ def run_workflow(
             return fail(2, lock_err)
 
         # --- Preflight (zero state mutation) ---
-        docker_info = active_deps.run_cmd(["docker", "info"], env, 15.0)
+        docker_info = active_deps.run_cmd(["docker", "info", "--format", "{{.ID}}"], env, 15.0)
         if docker_info.error is not None or docker_info.returncode != 0:
             return fail(2, f"Docker unavailable ({docker_info.error or f'exit {docker_info.returncode}'})")
+
+        daemon_id = docker_info.stdout.strip()
+        if not daemon_id:
+            return fail(2, "Docker daemon identity unavailable")
+        scope = hashlib.sha256(json.dumps([
+            daemon_id, str(cfg.repo_root.resolve()), str(reports_dir.resolve()), HARDENED_PROJECT,
+        ]).encode()).hexdigest()
 
         compose_ver = active_deps.run_cmd(["docker", "compose", "version"], env, 15.0)
         if compose_ver.error is not None or compose_ver.returncode != 0:
@@ -694,9 +761,13 @@ def run_workflow(
         receipt_path = stage_dir / "run.json"
 
         # R9: build the shared app image once per run so both stacks run identical bytes/ID.
-        temporary_tags.add(shared_app_tag)
+        for tag in (shared_app_tag, restore_tag):
+            existing = active_deps.run_cmd(["docker", "image", "ls", "--no-trunc", "-q", tag], sanitized_base, 15.0)
+            if existing.error or existing.returncode or existing.stdout.strip():
+                return fail(2, "cannot confirm unused runner image tag")
+        build_iid = stage_dir / "app.iid"
         build_app = active_deps.run_cmd(
-            ["docker", "build", "-t", shared_app_tag, str(cfg.repo_root / "app")],
+            ["docker", "build", "-t", shared_app_tag, "--iidfile", str(build_iid), str(cfg.repo_root / "app")],
             sanitized_base,
             cfg.command_timeout_seconds,
         )
@@ -708,15 +779,17 @@ def run_workflow(
         built_app_image = img_insp.stdout.strip() if not img_insp.error and img_insp.returncode == 0 else ""
         if not built_app_image:
             return fail(2, "shared app image ID is missing after build")
+        created_tags[shared_app_tag] = built_app_image
         baseline_env["APP_IMAGE"] = shared_app_tag
         hardened_env["APP_IMAGE"] = shared_app_tag
 
         if hardened_was_running:
             if not prior_image or not all(s.get("container_id") for s in hardened_services.values()):
                 return fail(2, "cannot restore hardened without original container and app image IDs")
-            temporary_tags.add(restore_tag)
+            created_tags[restore_tag] = prior_image
             pin = active_deps.run_cmd(["docker", "tag", prior_image, restore_tag], sanitized_base, 15.0)
             if pin.error or pin.returncode or not image_matches(restore_tag, prior_image):
+                del created_tags[restore_tag]
                 return fail(2, "cannot pin original hardened app image before down")
             restore_env["APP_IMAGE"] = restore_tag
 
@@ -799,6 +872,7 @@ def run_workflow(
                 cleanup_error = err
 
         def restore_previous() -> str | None:
+            nonlocal active_tag
             # A lost CLI response says nothing about the daemon's state.
             containers, networks, err = _list_project_resources(active_deps, baseline_env, BASELINE_PROJECT, 15.0)
             if err or containers or networks:
@@ -845,10 +919,11 @@ def run_workflow(
                 return reason
             if restored["app"]["image"] != prior_image:
                 return "restored app image ID mismatch"
+            active_tag = restore_tag
             return None
 
         def _ensure_hardened_restored() -> None:
-            nonlocal hardened_restored_or_up, restore_error
+            nonlocal hardened_restored_or_up, restore_error, sweep_previous
             if (not stop_attempted or hardened_restored_or_up or restore_error
                     or (baseline_started and cleanup_state != "verified_clean")):
                 return
@@ -863,7 +938,8 @@ def run_workflow(
                     raise KeyboardInterrupt()
             else:
                 hardened_restored_or_up = True
-                temporary_tags.add(restore_tag)
+                created_tags[restore_tag] = prior_image
+                sweep_previous = True
 
         def fail_with_restore(message: str, code: int = 2) -> tuple[int, str]:
             # A return value computed before finally would lose restore diagnostics.
@@ -879,7 +955,7 @@ def run_workflow(
                 if err or current != hardened_services:
                     return fail(2, "hardened state changed before down; retry preflight")
                 # Keep the recovery reference until either stack is verified.
-                temporary_tags.discard(restore_tag)
+                del created_tags[restore_tag]
                 stop_attempted = True
                 stop_res = active_deps.run_cmd(
                     ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "down"],
@@ -1058,10 +1134,11 @@ def run_workflow(
                 return fail_with_restore(
                     f"app image mismatch between baseline ({baseline_app_image}) and hardened ({hardened_app_image})",
                 )
-            temporary_tags.discard(shared_app_tag)
+            active_tag = shared_app_tag
+            sweep_previous = True
             hardened_restored_or_up = True
             if stop_attempted:
-                temporary_tags.add(restore_tag)
+                created_tags[restore_tag] = prior_image
             audit_hard = active_deps.run_cmd(
                 [
                     cfg.python_exe,
@@ -1163,13 +1240,17 @@ def run_workflow(
     except OSError as exc:
         return fail(2, f"runner I/O error ({type(exc).__name__})")
     finally:
-        for tag in temporary_tags:
-            try:
-                if tag == restore_tag and not image_matches(tag, prior_image):
-                    continue
-                active_deps.run_cmd(["docker", "image", "rm", tag], sanitized_base, 15.0)
-            except (Exception, KeyboardInterrupt):
-                pass
+        try:
+            # Interrupted builds may have produced an ID before the CLI returned.
+            if build_iid is not None and shared_app_tag not in created_tags and build_iid.is_file():
+                image = build_iid.read_text(encoding="ascii").strip()
+                if image.startswith("sha256:"):
+                    created_tags[shared_app_tag] = image
+            if created_tags:
+                _retire_app_tags(active_deps, sanitized_base, scope, created_tags, active_tag, sweep_previous)
+        except (Exception, KeyboardInterrupt) as exc:
+            # Never obscure the workflow result or expose Docker output.
+            print(f"WARNING: image tag cleanup deferred ({type(exc).__name__})", file=sys.stderr)
         if stage_dir is not None:
             shutil.rmtree(stage_dir, ignore_errors=True)
         if lock_path is not None:

@@ -142,6 +142,11 @@ class _FakeHarness:
         self.down_called = False
         self.open_ports: set[int] = {8080, 8443, 2222} if (hardened_running or foreign_port_8080) else set()
         self.hardened_phase = False
+        self.tags = {}
+        self.build_id = "sha256:app-same"
+        self.extra_refs = []
+        self.retire_error = False
+        self.list_error = False
 
     def run_cmd(self, args: list[str], env: dict[str, str], timeout: float) -> bh.ExecResult:
         self.calls.append(args)
@@ -151,16 +156,33 @@ class _FakeHarness:
             return bh.ExecResult(0, "ok\n", "")
         if args[:2] == ["docker", "build"]:
             self.env_seen["shared_app_build"] = dict(env)
+            self.tags[args[args.index("-t") + 1]] = self.build_id
+            if "--iidfile" in args:
+                Path(args[args.index("--iidfile") + 1]).write_text(self.build_id)
             return bh.ExecResult(0, "", "")
         if args[:2] == ["docker", "tag"]:
             self.saved_image = args[2]
             self.saved_tag = args[3]
+            self.tags[self.saved_tag] = self.saved_image
             return bh.ExecResult(0, "", "")
+        if args[:3] == ["docker", "image", "ls"]:
+            tag = args[-1]
+            return bh.ExecResult(0, self.tags.get(tag, ""), "")
+        if args[:3] == ["docker", "container", "ls"]:
+            if self.list_error:
+                return bh.ExecResult(1, "", "", error="timeout")
+            refs = list(self.extra_refs)
+            if self.hardened_running:
+                refs.append(self.env_seen.get("hardened_up", {}).get("APP_IMAGE", "aegis-app"))
+            if self.baseline_up:
+                refs.append(self.env_seen["baseline_up"]["APP_IMAGE"])
+            return bh.ExecResult(0, "\n".join(refs), "")
         if args[:3] == ["docker", "image", "inspect"]:
-            if args[-1] == getattr(self, "saved_tag", None):
-                return bh.ExecResult(0, self.saved_image, "")
-            return bh.ExecResult(0, "sha256:app-same\n", "")
+            return bh.ExecResult(0, self.tags[args[-1]], "") if args[-1] in self.tags else bh.ExecResult(1, "", "")
         if args[:3] == ["docker", "image", "rm"]:
+            if self.retire_error:
+                return bh.ExecResult(1, "", "busy")
+            del self.tags[args[-1]]
             return bh.ExecResult(0, "", "")
         if args[:2] == ["docker", "compose"] and "build" in args:
             if er.BASELINE_PROJECT in args:
@@ -283,6 +305,140 @@ class _FakeHarness:
 
 
 class EvidenceRunnerTests(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.state_home = Path(home.name)
+        isolated = patch.object(Path, "home", return_value=self.state_home)
+        isolated.start()
+        self.addCleanup(isolated.stop)
+
+    def run_round(self, repo, h, image="sha256:app-same", mode="evidence"):
+        h.down_called = False
+        h.build_id = image
+        deps = h.deps()
+
+        def run(args, env, timeout):
+            result = h.run_cmd(args, env, timeout)
+            if args[:2] == ["docker", "inspect"]:
+                key = "baseline_up" if "b1" in args else "hardened_up"
+                ref = h.env_seen.get(key, {}).get("APP_IMAGE")
+                if ref:
+                    items = json.loads(result.stdout)
+                    items[1]["Image"] = h.tags[ref]
+                    return bh.ExecResult(0, json.dumps(items), "")
+            return result
+
+        deps.run_cmd = run
+        return er.run_workflow(mode, er.RunnerConfig(repo_root=repo), deps, base_env={})
+
+    def test_r21_three_rounds(self):
+        for ids in (("a", "a", "a"), ("a", "b", "b")):
+            with self.subTest(ids=ids), tempfile.TemporaryDirectory() as tmp:
+                repo = _make_repo(Path(tmp))
+                h = _FakeHarness()
+                foreign = "aegis-app-run:20261224t000000z-12345678"
+                h.tags[foreign] = "sha256:a"
+                for image in ids:
+                    rc, msg = self.run_round(repo, h, "sha256:" + image)
+                    self.assertEqual(rc, 0, msg)
+                    active = h.env_seen["hardened_up"]["APP_IMAGE"]
+                    self.assertEqual(h.tags, {foreign: "sha256:a", active: "sha256:" + image})
+                self.assertEqual(sum(c[:2] == ["docker", "build"] for c in h.calls), 3)
+
+    def test_r21_defer_and_retry(self):
+        for case in ("stopped", "timeout", "rm", "retag", "lost_record", "invalid_record", "verify_error"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                repo = _make_repo(Path(tmp))
+                h = _FakeHarness()
+                self.assertEqual(self.run_round(repo, h)[0], 0)
+                first = h.env_seen["hardened_up"]["APP_IMAGE"]
+                if case == "stopped":
+                    h.extra_refs.append(first)
+                if case == "retag":
+                    h.tags[first] = "sha256:foreign"
+                if case == "lost_record":
+                    for record in self.state_home.rglob("*.json"):
+                        record.unlink()
+                if case == "invalid_record":
+                    for record in self.state_home.rglob("*.json"):
+                        record.write_text('{"foreign:latest":"sha256:app-same"}')
+                original = h.run_cmd
+
+                def verify_error(args, env, timeout):
+                    if args[:3] == ["docker", "image", "ls"] and args[-1] == first:
+                        return bh.ExecResult(1, "", "", error="timeout")
+                    return original(args, env, timeout)
+
+                if case == "verify_error":
+                    h.run_cmd = verify_error
+                h.list_error = case == "timeout"
+                h.retire_error = case == "rm"
+                self.assertEqual(self.run_round(repo, h)[0], 0)
+                self.assertIn(first, h.tags)
+                h.run_cmd = original
+                h.extra_refs.clear()
+                h.list_error = h.retire_error = False
+                self.assertEqual(self.run_round(repo, h)[0], 0)
+                self.assertEqual(first in h.tags, case in ("retag", "lost_record", "invalid_record"))
+                if case in ("retag", "lost_record", "invalid_record"):
+                    self.assertFalse(any(c[:3] == ["docker", "image", "rm"] and c[-1] == first for c in h.calls))
+
+    def test_r21_tag_collision_aborts_before_mutation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(hardened_running=True)
+            original = h.run_cmd
+
+            def occupied(args, env, timeout):
+                if args[:3] == ["docker", "image", "ls"]:
+                    return bh.ExecResult(0, "sha256:foreign", "")
+                return original(args, env, timeout)
+
+            h.run_cmd = occupied
+            rc, msg = self.run_round(repo, h)
+            self.assertEqual(rc, 2, msg)
+            self.assertFalse(any("build" in c or "down" in c or "rm" in c for c in h.calls))
+
+    def test_r21_failure_retention(self):
+        for case in ("baseline", "restore", "cleanup", "interrupt"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                repo = _make_repo(Path(tmp))
+                h = _FakeHarness()
+                self.assertEqual(self.run_round(repo, h)[0], 0)
+                first = h.env_seen["hardened_up"]["APP_IMAGE"]
+                original = h.run_cmd
+                h.baseline_ready = False
+                h.baseline_down_fail = case == "cleanup"
+                h.retire_error = case == "baseline"
+
+                def faulty(args, env, timeout):
+                    if case == "interrupt" and er.BASELINE_PROJECT in args and "down" in args:
+                        raise KeyboardInterrupt()
+                    if case == "restore" and er.HARDENED_PROJECT in args and "up" in args:
+                        return bh.ExecResult(1, "", "")
+                    return original(args, env, timeout)
+
+                h.run_cmd = faulty
+                rc, msg = self.run_round(repo, h, "sha256:new")
+                self.assertEqual(rc, 130 if case == "interrupt" else 2, msg)
+                self.assertIn("KeyboardInterrupt" if case == "interrupt" else "baseline not ready", msg)
+                self.assertEqual(h.tags[h.saved_tag], "sha256:app-same")
+                if case != "baseline":
+                    self.assertIn(first, h.tags)
+                else:
+                    self.assertTrue(any(c[:3] == ["docker", "image", "rm"] for c in h.calls))
+                if case == "restore":
+                    self.assertIn("restore failed", msg)
+                    protected = h.saved_tag
+                    h.run_cmd = original
+                    h.baseline_ready = True
+                    self.assertEqual(self.run_round(repo, h)[0], 0)
+                    self.assertEqual(h.tags[protected], "sha256:app-same")
+                if case in ("cleanup", "interrupt"):
+                    self.assertIn("CLEANUP FAILED", msg)
+
+
     def test_preflight_blocks_missing_docker_pki_dir_foreign_port_leftover_and_lock(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = _make_repo(Path(tmp))
@@ -1011,7 +1167,7 @@ class EvidenceRunnerTests(unittest.TestCase):
             rc, msg = er.run_workflow("baseline", er.RunnerConfig(repo_root=repo), h.deps(), base_env={})
             self.assertEqual(rc, 2)
             self.assertIn(h.saved_tag, msg)
-            self.assertNotIn(["docker", "image", "rm", h.saved_tag], h.calls)
+            self.assertIn(h.saved_tag, h.tags)
             self.assertFalse(h.hardened_phase)
 
     def test_r19_uncertain_down(self):
