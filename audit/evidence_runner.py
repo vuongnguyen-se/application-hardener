@@ -452,6 +452,14 @@ def run_workflow(
         if not env_file.is_file():
             return fail(2, ".env not found (copy .env.example to .env and configure API_TOKEN)")
         dotenv = _read_dotenv(env_file)
+        for src_label, src_map in (("environment", env), (".env", dotenv)):
+            override_project = src_map.get("COMPOSE_PROJECT_NAME", "").strip()
+            if override_project and override_project != HARDENED_PROJECT:
+                return fail(2, f"conflicting COMPOSE_PROJECT_NAME in {src_label} (expected: {HARDENED_PROJECT})")
+            override_file = src_map.get("COMPOSE_FILE", "").strip()
+            if override_file:
+                return fail(2, f"COMPOSE_FILE override in {src_label} is not allowed")
+
         hardened_token = env.get("API_TOKEN") or dotenv.get("API_TOKEN", "")
         if not _valid_token(hardened_token):
             return fail(2, "invalid hardened API_TOKEN (must be >= 32 chars, no whitespace, not placeholder)")
@@ -524,11 +532,14 @@ def run_workflow(
         stage_dir = Path(tempfile.mkdtemp(prefix=f"aegis-{mode}-{run_id}-"))
         git_sha = _git_sha(active_deps, cfg.repo_root, env)
 
-        baseline_env = {k: v for k, v in env.items() if k != "API_TOKEN"}
+        sanitized_base = {
+            k: v for k, v in env.items() if k not in ("API_TOKEN", "BASELINE_API_TOKEN", "COMPOSE_PROJECT_NAME", "COMPOSE_FILE")
+        }
+        baseline_env = dict(sanitized_base)
         baseline_env["BASELINE_API_TOKEN"] = baseline_token
-        baseline_audit_env = {k: v for k, v in env.items() if k != "BASELINE_API_TOKEN"}
+        baseline_audit_env = dict(sanitized_base)
         baseline_audit_env["API_TOKEN"] = baseline_token
-        hardened_env = {k: v for k, v in env.items() if k != "BASELINE_API_TOKEN"}
+        hardened_env = dict(sanitized_base)
         hardened_env["API_TOKEN"] = hardened_token
 
         hardened_compose = cfg.repo_root / "compose.yaml"
@@ -544,7 +555,7 @@ def run_workflow(
         # Stop hardened stack only after confirming ownership.
         if hardened_was_running:
             stop_res = active_deps.run_cmd(
-                ["docker", "compose", "-f", str(hardened_compose), "down"],
+                ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "down"],
                 hardened_env,
                 cfg.command_timeout_seconds,
             )
@@ -653,7 +664,7 @@ def run_workflow(
             restore_error: str | None = None
             if hardened_was_running:
                 rest = active_deps.run_cmd(
-                    ["docker", "compose", "-f", str(hardened_compose), "up", "-d"],
+                    ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "up", "-d"],
                     hardened_env,
                     cfg.command_timeout_seconds,
                 )
@@ -679,7 +690,7 @@ def run_workflow(
             return fail(baseline_exit_code, baseline_error)
 
         up_hard = active_deps.run_cmd(
-            ["docker", "compose", "-f", str(hardened_compose), "up", "-d", "--build"],
+            ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "up", "-d", "--build"],
             hardened_env,
             cfg.command_timeout_seconds,
         )

@@ -336,6 +336,50 @@ class EvidenceRunnerTests(unittest.TestCase):
                 self.assertEqual((repo / "reports" / "score.md").read_text(encoding="utf-8"), "previous-good")
                 self.assertEqual((repo / "reports" / "after.json").read_text(encoding="utf-8"), "previous-good")
 
+    def test_r7_rejects_compose_overrides_and_pins_project_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(hardened_running=True)
+            rc, msg = er.run_workflow(
+                "evidence", er.RunnerConfig(repo_root=repo), h.deps(),
+                base_env={"COMPOSE_PROJECT_NAME": "other"},
+            )
+            self.assertEqual(rc, 2)
+            self.assertIn("COMPOSE_PROJECT_NAME", msg)
+            self.assertFalse(any("up" in c or "down" in c for c in h.calls))
+
+            rc, msg = er.run_workflow(
+                "baseline", er.RunnerConfig(repo_root=repo), h.deps(),
+                base_env={"COMPOSE_FILE": "other.yaml"},
+            )
+            self.assertEqual(rc, 2)
+            self.assertIn("COMPOSE_FILE", msg)
+            self.assertFalse(any("up" in c or "down" in c for c in h.calls))
+
+            (repo / ".env").write_text(
+                f"API_TOKEN={HARDENED_FAKE_TOKEN}\nCOMPOSE_PROJECT_NAME=other\n", encoding="utf-8"
+            )
+            rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), h.deps(), base_env={})
+            self.assertEqual(rc, 2)
+            self.assertIn(".env", msg)
+            self.assertFalse(any("up" in c or "down" in c for c in h.calls))
+
+            # Matching COMPOSE_PROJECT_NAME=aegis is allowed, pinned with -p, and stripped from child env.
+            (repo / ".env").write_text(f"API_TOKEN={HARDENED_FAKE_TOKEN}\n", encoding="utf-8")
+            h_ok = _FakeHarness(hardened_running=True)
+            rc, msg = er.run_workflow(
+                "evidence", er.RunnerConfig(repo_root=repo), h_ok.deps(),
+                base_env={"COMPOSE_PROJECT_NAME": "aegis"},
+            )
+            self.assertEqual(rc, 0, msg)
+            compose_mut = [c for c in h_ok.calls if c[:2] == ["docker", "compose"] and ("up" in c or "down" in c)]
+            self.assertGreaterEqual(len(compose_mut), 4)
+            for cmd in compose_mut:
+                self.assertEqual(cmd[2], "-p", cmd)
+                self.assertIn(cmd[3], (er.HARDENED_PROJECT, er.BASELINE_PROJECT), cmd)
+            self.assertNotIn("COMPOSE_PROJECT_NAME", h_ok.env_seen["baseline_up"])
+            self.assertNotIn("COMPOSE_PROJECT_NAME", h_ok.env_seen["hardened_up"])
+
 
 if __name__ == "__main__":
     unittest.main()
