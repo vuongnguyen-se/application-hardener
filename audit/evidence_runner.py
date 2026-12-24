@@ -552,35 +552,63 @@ def run_workflow(
         score_md = stage_dir / "score.md"
         receipt_path = stage_dir / "run.json"
 
-        # Stop hardened stack only after confirming ownership.
-        if hardened_was_running:
-            stop_res = active_deps.run_cmd(
-                ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "down"],
-                hardened_env,
-                cfg.command_timeout_seconds,
-            )
-            if stop_res.error is not None or stop_res.returncode != 0:
-                return fail(2, f"failed to stop hardened stack ({stop_res.error or f'exit {stop_res.returncode}'})")
-            released, rel_reason = _wait_ports_closed(
-                active_deps,
-                (http_port, FIXED_HTTPS_PORT),
-                cfg.port_release_timeout_seconds,
-                cfg.poll_interval_seconds,
-            )
-            if not released:
-                return fail(2, f"hardened ports not released before baseline ({rel_reason})")
-
-        # --- Baseline section with guaranteed finally cleanup ---
+        # --- Lifecycle section with unified cleanup and hardened restore ---
+        hardened_stopped = False
+        hardened_restored_or_up = False
         baseline_started = False
         baseline_ok = False
         baseline_error = ""
         baseline_exit_code = 2
         baseline_leaf_sha = ""
         baseline_app_image = ""
+        cleanup_done = False
         cleanup_ok = True
         cleanup_error: str | None = None
+        restore_error: str | None = None
+        interrupted_error: str | None = None
+
+        def _ensure_cleanup() -> None:
+            nonlocal cleanup_done, cleanup_ok, cleanup_error
+            if baseline_started and not cleanup_done:
+                cleanup_done = True
+                cleanup_ok, cleanup_error = _cleanup_baseline(cfg, active_deps, baseline_env)
+
+        def _ensure_hardened_restored() -> None:
+            nonlocal hardened_restored_or_up, restore_error
+            if not hardened_stopped or hardened_restored_or_up or not cleanup_ok or restore_error is not None:
+                return
+            rest = active_deps.run_cmd(
+                ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "up", "-d"],
+                hardened_env,
+                cfg.command_timeout_seconds,
+            )
+            if rest.error is not None or rest.returncode != 0:
+                restore_error = f"hardened restore failed ({rest.error or f'exit {rest.returncode}'})"
+            else:
+                hardened_restored_or_up = True
 
         try:
+            # Stop hardened stack only after confirming ownership.
+            if hardened_was_running:
+                stop_res = active_deps.run_cmd(
+                    ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "down"],
+                    hardened_env,
+                    cfg.command_timeout_seconds,
+                )
+                if stop_res.error is not None or stop_res.returncode != 0:
+                    return fail(2, f"failed to stop hardened stack ({stop_res.error or f'exit {stop_res.returncode}'})")
+                hardened_stopped = True
+                released, rel_reason = _wait_ports_closed(
+                    active_deps,
+                    (http_port, FIXED_HTTPS_PORT),
+                    cfg.port_release_timeout_seconds,
+                    cfg.poll_interval_seconds,
+                )
+                if not released:
+                    baseline_error = f"hardened ports not released before baseline ({rel_reason})"
+                    return fail(2, baseline_error)
+
+            # --- Baseline phase ---
             baseline_started = True
             up_res = active_deps.run_cmd(
                 ["docker", "compose", "-p", BASELINE_PROJECT, "-f", str(baseline_compose), "up", "-d", "--build"],
@@ -601,7 +629,6 @@ def run_workflow(
                 if not ready_res.ready:
                     baseline_error = f"baseline not ready ({ready_res.reason})"
                 else:
-                    baseline_app_image = ""
                     b_services, b_err = _inspect_project_services(active_deps, baseline_env, BASELINE_PROJECT, 15.0)
                     if b_err is not None or "app" not in b_services:
                         baseline_error = f"unable to inspect baseline app identity ({b_err or 'missing app'})"
@@ -648,124 +675,133 @@ def run_workflow(
                                 except (OSError, compare.InvalidPair) as exc:
                                     baseline_exit_code = 1
                                     baseline_error = f"baseline report validation failed ({exc})"
-        except Exception as exc:
-            baseline_error = f"baseline phase error ({type(exc).__name__})"
-        finally:
-            if baseline_started:
-                cleanup_ok, cleanup_error = _cleanup_baseline(cfg, active_deps, baseline_env)
 
-        if not cleanup_ok:
-            if baseline_error:
-                return fail(2, f"{baseline_error}; CLEANUP FAILED: {cleanup_error}")
-            return fail(2, f"CLEANUP FAILED: {cleanup_error}")
+            _ensure_cleanup()
+            if not cleanup_ok:
+                parts = [p for p in (baseline_error, f"CLEANUP FAILED: {cleanup_error} (see docs/BASELINE.md recovery)") if p]
+                return fail(2, "; ".join(parts))
 
-        # --- Standalone baseline mode ---
-        if mode == "baseline":
-            restore_error: str | None = None
-            if hardened_was_running:
-                rest = active_deps.run_cmd(
-                    ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "up", "-d"],
-                    hardened_env,
-                    cfg.command_timeout_seconds,
-                )
-                if rest.error is not None or rest.returncode != 0:
-                    restore_error = f"hardened restore failed ({rest.error or f'exit {rest.returncode}'})"
+            # --- Standalone baseline mode ---
+            if mode == "baseline":
+                _ensure_hardened_restored()
+                if not baseline_ok:
+                    parts = [p for p in (baseline_error, restore_error) if p]
+                    return fail(baseline_exit_code, "; ".join(parts))
+                if restore_error is not None:
+                    return fail(2, restore_error)
 
+                pub_ok, pub_err = _atomic_publish([
+                    (before_json, reports_dir / "before.json"),
+                    (before_md, reports_dir / "before.md"),
+                ])
+                if not pub_ok:
+                    return fail(2, pub_err or "failed to publish baseline reports")
+                return fail(0, f"baseline captured (run_id={run_id}, git_sha={git_sha[:7]}, verdict=FAIL as expected, cleanup=verified)")
+
+            # --- Full evidence mode: requires valid baseline and clean teardown ---
             if not baseline_ok:
-                combined = f"{baseline_error}; {restore_error}" if restore_error else baseline_error
-                return fail(baseline_exit_code, combined)
-            if restore_error is not None:
-                return fail(2, restore_error)
+                _ensure_hardened_restored()
+                parts = [p for p in (baseline_error, restore_error) if p]
+                return fail(baseline_exit_code, "; ".join(parts))
+
+            up_hard = active_deps.run_cmd(
+                ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "up", "-d", "--build"],
+                hardened_env,
+                cfg.command_timeout_seconds,
+            )
+            if up_hard.error is not None or up_hard.returncode != 0:
+                _ensure_hardened_restored()
+                parts = [f"hardened compose up failed ({up_hard.error or f'exit {up_hard.returncode}'})"]
+                if restore_error is not None:
+                    parts.append(restore_error)
+                return fail(2, "; ".join(parts))
+            hardened_restored_or_up = True
+
+            hard_ok, hard_reason, hard_services = _wait_hardened_ready(
+                cfg, active_deps, hardened_env, http_port, ssh_port
+            )
+            if not hard_ok:
+                return fail(2, hard_reason)
+
+            hardened_leaf, leaf_err = active_deps.leaf_fingerprint("127.0.0.1", FIXED_HTTPS_PORT, 5.0)
+            if leaf_err is not None or hardened_leaf != baseline_leaf_sha:
+                return fail(2, f"hardened leaf certificate mismatch ({leaf_err or 'differs from baseline leaf'})")
+
+            hardened_app_image = str(hard_services.get("app", {}).get("image", ""))
+            audit_hard = active_deps.run_cmd(
+                [
+                    cfg.python_exe,
+                    str(audit_script),
+                    "--mode",
+                    "hardened",
+                    "--ca",
+                    str(pki_dir / "ca.crt"),
+                    "--out",
+                    str(after_json),
+                    "--md",
+                    str(after_md),
+                ],
+                hardened_env,
+                cfg.audit_timeout_seconds,
+            )
+            if audit_hard.error is not None:
+                return fail(2, f"hardened audit failed ({audit_hard.error})")
+            if audit_hard.returncode == 2:
+                return fail(2, "hardened audit exited 2 (configuration or runtime error)")
+            if audit_hard.returncode != 0:
+                return fail(1, f"hardened audit returned exit {audit_hard.returncode} (expected PASS / exit 0)")
+            if not after_json.is_file() or not after_md.is_file():
+                return fail(2, "hardened audit did not write both after.json and after.md")
+
+            try:
+                parsed_after = compare.load_json_strict(after_json.read_bytes())
+                compare.validate_report(parsed_after, "hardened")
+            except (OSError, compare.InvalidPair) as exc:
+                return fail(1, f"hardened report validation failed ({exc})")
+
+            receipt = {
+                "run_id": run_id,
+                "started_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "git_sha": git_sha,
+                "leaf_cert_sha256": baseline_leaf_sha,
+                "baseline_app_image": baseline_app_image,
+                "hardened_app_image": hardened_app_image,
+                "before.json": hashlib.sha256(before_json.read_bytes()).hexdigest(),
+                "after.json": hashlib.sha256(after_json.read_bytes()).hexdigest(),
+            }
+            p5.atomic_write_text(receipt_path, json.dumps(receipt, indent=2) + "\n")
+
+            cmp_rc = compare.main([str(stage_dir), "--out", str(score_md)])
+            if cmp_rc != 0:
+                return fail(cmp_rc, f"compare.py failed (exit {cmp_rc}); previous reports preserved")
 
             pub_ok, pub_err = _atomic_publish([
                 (before_json, reports_dir / "before.json"),
                 (before_md, reports_dir / "before.md"),
+                (after_json, reports_dir / "after.json"),
+                (after_md, reports_dir / "after.md"),
+                (score_md, reports_dir / "score.md"),
             ])
             if not pub_ok:
-                return fail(2, pub_err or "failed to publish baseline reports")
-            return fail(0, f"baseline captured (run_id={run_id}, git_sha={git_sha[:7]}, verdict=FAIL as expected, cleanup=verified)")
+                return fail(2, pub_err or "failed to publish evidence artifacts")
 
-        # --- Full evidence mode: requires valid baseline and clean teardown ---
-        if not baseline_ok:
-            return fail(baseline_exit_code, baseline_error)
+            return fail(0, f"evidence captured and compared (run_id={run_id}, git_sha={git_sha[:7]}, all 5 artifacts published)")
+        except KeyboardInterrupt:
+            interrupted_error = "interrupted by user (KeyboardInterrupt)"
+        except Exception as exc:
+            interrupted_error = f"runner error ({type(exc).__name__})"
+        finally:
+            _ensure_cleanup()
+            if cleanup_ok:
+                _ensure_hardened_restored()
 
-        up_hard = active_deps.run_cmd(
-            ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "up", "-d", "--build"],
-            hardened_env,
-            cfg.command_timeout_seconds,
-        )
-        if up_hard.error is not None or up_hard.returncode != 0:
-            return fail(2, f"hardened compose up failed ({up_hard.error or f'exit {up_hard.returncode}'})")
-
-        hard_ok, hard_reason, hard_services = _wait_hardened_ready(
-            cfg, active_deps, hardened_env, http_port, ssh_port
-        )
-        if not hard_ok:
-            return fail(2, hard_reason)
-
-        hardened_leaf, leaf_err = active_deps.leaf_fingerprint("127.0.0.1", FIXED_HTTPS_PORT, 5.0)
-        if leaf_err is not None or hardened_leaf != baseline_leaf_sha:
-            return fail(2, f"hardened leaf certificate mismatch ({leaf_err or 'differs from baseline leaf'})")
-
-        hardened_app_image = str(hard_services.get("app", {}).get("image", ""))
-        audit_hard = active_deps.run_cmd(
-            [
-                cfg.python_exe,
-                str(audit_script),
-                "--mode",
-                "hardened",
-                "--ca",
-                str(pki_dir / "ca.crt"),
-                "--out",
-                str(after_json),
-                "--md",
-                str(after_md),
-            ],
-            hardened_env,
-            cfg.audit_timeout_seconds,
-        )
-        if audit_hard.error is not None:
-            return fail(2, f"hardened audit failed ({audit_hard.error})")
-        if audit_hard.returncode == 2:
-            return fail(2, "hardened audit exited 2 (configuration or runtime error)")
-        if audit_hard.returncode != 0:
-            return fail(1, f"hardened audit returned exit {audit_hard.returncode} (expected PASS / exit 0)")
-        if not after_json.is_file() or not after_md.is_file():
-            return fail(2, "hardened audit did not write both after.json and after.md")
-
-        try:
-            parsed_after = compare.load_json_strict(after_json.read_bytes())
-            compare.validate_report(parsed_after, "hardened")
-        except (OSError, compare.InvalidPair) as exc:
-            return fail(1, f"hardened report validation failed ({exc})")
-
-        receipt = {
-            "run_id": run_id,
-            "started_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "git_sha": git_sha,
-            "leaf_cert_sha256": baseline_leaf_sha,
-            "baseline_app_image": baseline_app_image,
-            "hardened_app_image": hardened_app_image,
-            "before.json": hashlib.sha256(before_json.read_bytes()).hexdigest(),
-            "after.json": hashlib.sha256(after_json.read_bytes()).hexdigest(),
-        }
-        p5.atomic_write_text(receipt_path, json.dumps(receipt, indent=2) + "\n")
-
-        cmp_rc = compare.main([str(stage_dir), "--out", str(score_md)])
-        if cmp_rc != 0:
-            return fail(cmp_rc, f"compare.py failed (exit {cmp_rc}); previous reports preserved")
-
-        pub_ok, pub_err = _atomic_publish([
-            (before_json, reports_dir / "before.json"),
-            (before_md, reports_dir / "before.md"),
-            (after_json, reports_dir / "after.json"),
-            (after_md, reports_dir / "after.md"),
-            (score_md, reports_dir / "score.md"),
-        ])
-        if not pub_ok:
-            return fail(2, pub_err or "failed to publish evidence artifacts")
-
-        return fail(0, f"evidence captured and compared (run_id={run_id}, git_sha={git_sha[:7]}, all 5 artifacts published)")
+        parts = [interrupted_error or "runner aborted"]
+        if not cleanup_ok:
+            parts.append(f"CLEANUP FAILED: {cleanup_error} (see docs/BASELINE.md recovery)")
+        elif restore_error is not None:
+            parts.append(restore_error)
+        exit_code = 130 if interrupted_error and "KeyboardInterrupt" in interrupted_error else 2
+        return fail(exit_code, "; ".join(parts))
     finally:
         if stage_dir is not None:
             shutil.rmtree(stage_dir, ignore_errors=True)

@@ -380,6 +380,82 @@ class EvidenceRunnerTests(unittest.TestCase):
             self.assertNotIn("COMPOSE_PROJECT_NAME", h_ok.env_seen["baseline_up"])
             self.assertNotIn("COMPOSE_PROJECT_NAME", h_ok.env_seen["hardened_up"])
 
+    def test_r8_restores_hardened_on_baseline_failure_or_interrupt(self) -> None:
+        cases = [
+            ("up_fail", dict(hardened_running=True, baseline_up_fail=True), 2),
+            ("health_timeout", dict(hardened_running=True, baseline_ready=False), 2),
+            ("audit_exit_2", dict(hardened_running=True, baseline_audit_rc=2), 2),
+            ("missing_before_json", dict(hardened_running=True, baseline_audit_write=False), 2),
+        ]
+        for label, kwargs, expected_rc in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                repo = _make_repo(Path(tmp))
+                h = _FakeHarness(**kwargs)
+                rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), h.deps(), base_env={})
+                self.assertEqual(rc, expected_rc, f"{label}: {msg}")
+                self.assertTrue(h.down_called)
+                self.assertTrue(h.hardened_running, f"{label}: hardened must be restored when originally running")
+                self.assertNotIn("audit_hardened", h.env_seen)
+                self.assertEqual((repo / "reports" / "score.md").read_text(encoding="utf-8"), "previous-good")
+
+        # KeyboardInterrupt during baseline audit cleans up AND restores hardened cleanly.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(hardened_running=True)
+            base_run = h.run_cmd
+
+            def interrupt_on_baseline_audit(args: list[str], env: dict[str, str], timeout: float) -> bh.ExecResult:
+                if len(args) > 2 and args[1].endswith("aegis_audit.py") and "--mode" in args and args[args.index("--mode") + 1] == "baseline":
+                    raise KeyboardInterrupt()
+                return base_run(args, env, timeout)
+
+            deps = h.deps()
+            deps.run_cmd = interrupt_on_baseline_audit
+            rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), deps, base_env={})
+            self.assertEqual(rc, 130)
+            self.assertIn("KeyboardInterrupt", msg)
+            self.assertTrue(h.down_called)
+            self.assertTrue(h.hardened_running)
+            self.assertFalse((repo / "reports" / er.LOCK_FILENAME).exists())
+            self.assertEqual((repo / "reports" / "score.md").read_text(encoding="utf-8"), "previous-good")
+
+        # Cleanup failure must NOT restore hardened over dirty baseline leftovers.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(hardened_running=True, baseline_ready=False, baseline_leftover_after_down=True)
+            rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), h.deps(), base_env={})
+            self.assertEqual(rc, 2)
+            self.assertIn("CLEANUP FAILED", msg)
+            self.assertIn("docs/BASELINE.md", msg)
+            self.assertFalse(h.hardened_running, "must not restore hardened when baseline cleanup failed")
+
+        # Originally stopped hardened stays stopped after baseline failure.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(hardened_running=False, baseline_ready=False)
+            rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), h.deps(), base_env={})
+            self.assertEqual(rc, 2)
+            self.assertTrue(h.down_called)
+            self.assertFalse(h.hardened_running)
+
+        # Standalone baseline restore failure turns exit to 2 and preserves reports.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(hardened_running=True)
+            base_run = h.run_cmd
+
+            def fail_restore(args: list[str], env: dict[str, str], timeout: float) -> bh.ExecResult:
+                if args[:2] == ["docker", "compose"] and "up" in args and er.HARDENED_PROJECT in args:
+                    return bh.ExecResult(1, "", "restore boom")
+                return base_run(args, env, timeout)
+
+            deps = h.deps()
+            deps.run_cmd = fail_restore
+            rc, msg = er.run_workflow("baseline", er.RunnerConfig(repo_root=repo), deps, base_env={})
+            self.assertEqual(rc, 2)
+            self.assertIn("hardened restore failed", msg)
+            self.assertEqual((repo / "reports" / "before.json").read_text(encoding="utf-8"), "previous-good")
+
 
 if __name__ == "__main__":
     unittest.main()
