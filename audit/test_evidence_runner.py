@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AUDIT_DIR = REPO_ROOT / "audit"
@@ -151,7 +152,13 @@ class _FakeHarness:
         if args[:2] == ["docker", "build"]:
             self.env_seen["shared_app_build"] = dict(env)
             return bh.ExecResult(0, "", "")
+        if args[:2] == ["docker", "tag"]:
+            self.saved_image = args[2]
+            self.saved_tag = args[3]
+            return bh.ExecResult(0, "", "")
         if args[:3] == ["docker", "image", "inspect"]:
+            if args[-1] == getattr(self, "saved_tag", None):
+                return bh.ExecResult(0, self.saved_image, "")
             return bh.ExecResult(0, "sha256:app-same\n", "")
         if args[:3] == ["docker", "image", "rm"]:
             return bh.ExecResult(0, "", "")
@@ -586,7 +593,7 @@ class EvidenceRunnerTests(unittest.TestCase):
                         for obj in items:
                             if obj["Config"]["Labels"]["com.docker.compose.project"] == er.BASELINE_PROJECT:
                                 obj["Image"] = bi
-                            elif obj["Config"]["Labels"]["com.docker.compose.project"] == er.HARDENED_PROJECT:
+                            elif h.hardened_phase and obj["Config"]["Labels"]["com.docker.compose.project"] == er.HARDENED_PROJECT:
                                 obj["Image"] = hi
                         return bh.ExecResult(0, json.dumps(items), "")
                     return res
@@ -944,29 +951,217 @@ class EvidenceRunnerTests(unittest.TestCase):
             self.assertFalse(h.hardened_running, "must not restore hardened when port release check was interrupted")
             self.assertIn("CLEANUP FAILED", msg)
 
+    def test_interrupt_during_setup_releases_owned_resources(self):
+        for step in ("lock", "build", "tag"):
+            with self.subTest(step=step), tempfile.TemporaryDirectory() as tmp:
+                repo = _make_repo(Path(tmp))
+                h = _FakeHarness(hardened_running=True)
+                deps = h.deps()
+                write = er.os.write
+
+                def write_lock(fd, data):
+                    result = write(fd, data)
+                    if step == "lock" and data.startswith(b"pid="):
+                        raise KeyboardInterrupt()
+                    return result
+
+                def run(args, env, timeout):
+                    res = h.run_cmd(args, env, timeout)
+                    if args[:2] == ["docker", step]:
+                        raise KeyboardInterrupt()
+                    return res
+
+                deps.run_cmd = run
+                with patch.object(er.os, "write", write_lock):
+                    rc, msg = er.run_workflow("baseline", er.RunnerConfig(repo_root=repo), deps, base_env={})
+                self.assertEqual(rc, 130, msg)
+                self.assertFalse((repo / "reports" / er.LOCK_FILENAME).exists())
+                self.assertFalse(any("down" in cmd for cmd in h.calls))
+                removed = [cmd[-1] for cmd in h.calls if cmd[:3] == ["docker", "image", "rm"]]
+                self.assertEqual(len(removed), ("lock", "build", "tag").index(step))
+
+    def test_r17_rollback_failure_keeps_interrupt_and_continues(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness()
+            replace = er.os.replace
+            target = repo / "reports" / "after.json"
+            interrupted = False
+
+            def faulty_replace(src, dst):
+                nonlocal interrupted
+                if dst == target and interrupted:
+                    raise OSError()
+                replace(src, dst)
+                if dst == target:
+                    interrupted = True
+                    raise KeyboardInterrupt()
+
+            with patch.object(er.os, "replace", faulty_replace):
+                rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), h.deps(), base_env={})
+            self.assertEqual(rc, 130, msg)
+            self.assertIn("rollback failed (after.json:OSError)", msg)
+            self.assertEqual((repo / "reports" / "before.json").read_bytes(), b"previous-good")
+            self.assertFalse((repo / "reports" / er.LOCK_FILENAME).exists())
+
+    def test_cleanup_failure_retains_original_image_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(hardened_running=True, baseline_down_fail=True)
+            rc, msg = er.run_workflow("baseline", er.RunnerConfig(repo_root=repo), h.deps(), base_env={})
+            self.assertEqual(rc, 2)
+            self.assertIn(h.saved_tag, msg)
+            self.assertNotIn(["docker", "image", "rm", h.saved_tag], h.calls)
+            self.assertFalse(h.hardened_phase)
+
+    def test_r19_uncertain_down(self):
+        for case in ("unchanged", "partial", "gone", "foreign", "unknown", "replaced"):
+            for interrupt in (False, True):
+                with self.subTest(case=case, interrupt=interrupt), tempfile.TemporaryDirectory() as tmp:
+                    repo = _make_repo(Path(tmp))
+                    h = _FakeHarness(hardened_running=True)
+                    deps = h.deps()
+                    stopping = False
+
+                    def run(args, env, timeout):
+                        nonlocal stopping
+                        if er.HARDENED_PROJECT in args and "down" in args:
+                            stopping = True
+                            if case not in ("unchanged", "partial", "replaced"):
+                                h.run_cmd(args, env, timeout)
+                            if case == "foreign":
+                                h.open_ports.add(2222)
+                            if interrupt:
+                                raise KeyboardInterrupt()
+                            return bh.ExecResult(1, "", "")
+                        if stopping and not h.hardened_phase:
+                            if case == "unknown" and "ps" in args:
+                                return bh.ExecResult(1, "", "")
+                            if case == "replaced" and "h1" in args:
+                                items = json.loads(h.run_cmd(args, env, timeout).stdout)
+                                items[1]["Id"] = "another-container"
+                                return bh.ExecResult(0, json.dumps(items), "")
+                            if case == "partial" and "h1" in args:
+                                items = json.loads(h.run_cmd(args, env, timeout).stdout)
+                                items[1]["State"].update(Status="exited", Running=False)
+                                return bh.ExecResult(0, json.dumps(items), "")
+                        return h.run_cmd(args, env, timeout)
+
+                    deps.run_cmd = run
+                    rc, msg = er.run_workflow("baseline", er.RunnerConfig(repo_root=repo), deps, base_env={})
+                    self.assertEqual(rc, 130 if interrupt else 2, msg)
+                    self.assertIn("KeyboardInterrupt" if interrupt else "exit 1", msg)
+                    self.assertEqual(h.hardened_phase, case in ("partial", "gone"), msg)
+                    if case in ("foreign", "unknown", "replaced"):
+                        self.assertIn("recovery", msg)
+                    self.assertNotIn("baseline_up", h.env_seen)
+                    self.assertFalse((repo / "reports" / er.LOCK_FILENAME).exists())
+
+    def test_r20_evidence_then_standalone_with_different_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            cfg = er.RunnerConfig(repo_root=repo)
+            h = _FakeHarness()
+            rc, msg = er.run_workflow("evidence", cfg, h.deps(), base_env={})
+            self.assertEqual(rc, 0, msg)
+            previous = h.env_seen["hardened_up"]["APP_IMAGE"]
+            h.down_called = False
+            deps = h.deps()
+
+            def next_run(args, env, timeout):
+                result = h.run_cmd(args, env, timeout)
+                if args[:3] == ["docker", "image", "inspect"] and args[-1].startswith("aegis-app-run:"):
+                    return bh.ExecResult(0, "sha256:new-build", "")
+                if "b1" in args:
+                    return bh.ExecResult(0, result.stdout.replace("sha256:app-same", "sha256:new-build"), "")
+                return result
+
+            deps.run_cmd = next_run
+            rc, msg = er.run_workflow("baseline", cfg, deps, base_env={"APP_IMAGE": "stale"})
+            self.assertEqual(rc, 0, msg)
+            self.assertNotEqual(previous, h.env_seen["baseline_up"]["APP_IMAGE"])
+            self.assertEqual(h.saved_image, "sha256:app-same")
+            self.assertEqual(h.env_seen["hardened_up"]["APP_IMAGE"], h.saved_tag)
+
+    def test_restore_failure_preserves_failed_hardened_start_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(hardened_running=True, hardened_leaf_mismatch=True)
+            deps = h.deps()
+
+            def run(args, env, timeout):
+                if "up" in args and env.get("APP_IMAGE", "").startswith("aegis-app-restore:"):
+                    return bh.ExecResult(1, "", "")
+                result = h.run_cmd(args, env, timeout)
+                if "h1" in args and not h.hardened_phase:
+                    return bh.ExecResult(0, result.stdout.replace("sha256:app-same", "sha256:prior"), "")
+                return result
+
+            deps.run_cmd = run
+            rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), deps, base_env={})
+            self.assertEqual(rc, 2)
+            self.assertIn("leaf certificate mismatch", msg)
+            self.assertIn("hardened restore failed", msg)
+
+    def test_r20_prior_image(self):
+        for case in ("missing_default", "stale_default", "baseline_error", "wrong_restored", "tag_changed"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                repo = _make_repo(Path(tmp))
+                h = _FakeHarness(hardened_running=True, baseline_ready=case != "baseline_error")
+                deps = h.deps()
+                prior = "sha256:prior-run"
+
+                def run(args, env, timeout):
+                    res = h.run_cmd(args, env, timeout)
+                    if case == "tag_changed" and args[:3] == ["docker", "image", "inspect"] and res.stdout == prior:
+                        return bh.ExecResult(0, "sha256:other", "")
+                    if "h1" in args:
+                        items = json.loads(res.stdout)
+                        if not h.hardened_phase or (case != "wrong_restored" and
+                                h.env_seen["hardened_up"].get("APP_IMAGE") == getattr(h, "saved_tag", "-")):
+                            items[1]["Image"] = prior
+                        return bh.ExecResult(0, json.dumps(items), "")
+                    return res
+
+                deps.run_cmd = run
+                env = {} if case == "missing_default" else {"APP_IMAGE": "stale"}
+                rc, msg = er.run_workflow("baseline", er.RunnerConfig(repo_root=repo), deps, base_env=env)
+                self.assertEqual(rc, 0 if case.endswith("default") else 2, msg)
+                if case == "tag_changed":
+                    self.assertFalse(any("down" in cmd for cmd in h.calls))
+                else:
+                    self.assertEqual(getattr(h, "saved_image", None), prior)
+                    self.assertEqual(h.env_seen["hardened_up"]["APP_IMAGE"], h.saved_tag)
+                if rc:
+                    self.assertEqual((repo / "reports" / "before.json").read_bytes(), b"previous-good")
+
     def test_r17_keyboard_interrupt_during_publish_rolls_back_root_and_archive(self) -> None:
         names = ("before.json", "before.md", "after.json", "after.md", "score.md", "run.json")
         total_writes = len(names) * 2
-        for interrupt_at in range(1, total_writes + 1):
+        for interrupt_at in range(1, 2 * total_writes + 1):
             with self.subTest(interrupt_at=interrupt_at), tempfile.TemporaryDirectory() as tmp:
                 repo = _make_repo(Path(tmp))
                 (repo / "reports" / "run.json").write_bytes(b"previous-receipt")
                 prior = {name: (repo / "reports" / name).read_bytes() for name in names}
                 h = _FakeHarness(hardened_running=True)
-                orig_writer = er._atomic_write_bytes
+                orig_writer = er.os.replace
                 writes = {"n": 0}
 
-                def interrupting_writer(path: Path, data: bytes, target_idx: int = interrupt_at) -> None:
+                def interrupting_writer(src, dst):
+                    if repo / "reports" not in Path(dst).parents:
+                        return orig_writer(src, dst)
                     writes["n"] += 1
-                    if writes["n"] == target_idx:
+                    if writes["n"] == interrupt_at:
                         raise KeyboardInterrupt()
-                    orig_writer(path, data)
+                    orig_writer(src, dst)
+                    if writes["n"] + total_writes == interrupt_at:
+                        raise KeyboardInterrupt()
 
-                er._atomic_write_bytes = interrupting_writer
+                er.os.replace = interrupting_writer
                 try:
                     rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), h.deps(), base_env={})
                 finally:
-                    er._atomic_write_bytes = orig_writer
+                    er.os.replace = orig_writer
 
                 self.assertEqual(rc, 130, f"write {interrupt_at}: {msg}")
                 self.assertIn("KeyboardInterrupt", msg)

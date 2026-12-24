@@ -196,6 +196,21 @@ docker compose -p aegis-baseline -f compose.baseline.yaml down --remove-orphans
 Remove-Item reports\.aegis-evidence.lock
 ```
 
+Before stopping a running hardened project, the runner pins its app image ID under
+`aegis-app-restore:<run-id>`. If the stop result is uncertain, it rechecks project
+ownership, bindings and ports. An intact healthy stack needs no restart. Recovery
+uses the pinned tag with `--no-build --pull never` and checks the healthy app's ID.
+A successful evidence pair still uses the new shared build.
+
+If cleanup or restore fails, keep the recovery tag printed by the runner. Verify
+that baseline resources are gone, surviving hardened containers belong to this
+lab and no unrelated process owns the configured ports. Compare
+`docker image inspect --format '{{.Id}}' <recovery-tag>` with the expected ID
+in the error. Stop if they differ. Otherwise set `APP_IMAGE` to that tag in a
+temporary shell and run `docker compose -p aegis -f compose.yaml up -d --no-build --pull never`.
+Check all three services, bindings and `docker inspect --format '{{.Image}}' aegis-app`
+before removing the recovery tag. A forced process kill may require manual recovery.
+
 ## 6. Offline Verification and `README.md` Draft Block (P6-08.2)
 
 ```powershell

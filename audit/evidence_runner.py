@@ -227,18 +227,19 @@ def _inspect_project_services(
     services: dict[str, dict[str, object]] = {}
     for obj in items:
         if not isinstance(obj, dict):
-            continue
+            return {}, "cannot verify container ownership"
         cfg = obj.get("Config")
         labels = cfg.get("Labels") if isinstance(cfg, dict) else None
         if not isinstance(labels, dict) or labels.get("com.docker.compose.project") != project:
-            continue
+            return {}, "cannot verify container ownership"
         svc = labels.get("com.docker.compose.service")
         if not isinstance(svc, str) or not svc:
-            continue
+            return {}, "cannot verify container ownership"
         if svc in services:
             return {}, f"duplicate container for {project}/{svc}"
         entry = bh._sanitized_service_entry(obj)
-        entry["image"] = str(obj.get("Image", ""))
+        entry["image"] = str(obj.get("Image") or "").strip()
+        entry["container_id"] = obj.get("Id")
         services[svc] = entry
     return services, None
 
@@ -292,6 +293,14 @@ def _wait_ports_closed(
             return False, f"port(s) not confirmed closed: {','.join(unconfirmed)}"
 
 
+def _hardened_bindings(http_port: int, ssh_port: int) -> dict[str, frozenset[str]]:
+    return {
+        "edge": frozenset({f"127.0.0.1:{http_port}->8080/tcp", f"127.0.0.1:{FIXED_HTTPS_PORT}->8443/tcp"}),
+        "app": frozenset(),
+        "bastion": frozenset({f"127.0.0.1:{ssh_port}->22/tcp"}),
+    }
+
+
 def _wait_hardened_ready(
     cfg: RunnerConfig,
     deps: RunnerDeps,
@@ -300,11 +309,7 @@ def _wait_hardened_ready(
     ssh_port: int,
 ) -> tuple[bool, str, dict[str, dict[str, object]]]:
     deadline = deps.monotonic() + cfg.ready_timeout_seconds
-    expected_bindings = {
-        "edge": frozenset({f"127.0.0.1:{http_port}->8080/tcp", f"127.0.0.1:{FIXED_HTTPS_PORT}->8443/tcp"}),
-        "app": frozenset(),
-        "bastion": frozenset({f"127.0.0.1:{ssh_port}->22/tcp"}),
-    }
+    expected_bindings = _hardened_bindings(http_port, ssh_port)
     services: dict[str, dict[str, object]] = {}
     while True:
         if deps.monotonic() >= deadline:
@@ -369,6 +374,10 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
         raise
 
 
+class _PublishInterrupted(KeyboardInterrupt):
+    """Only carries sanitized rollback diagnostics."""
+
+
 def _atomic_publish(sources: list[tuple[Path, Path]]) -> tuple[bool, str | None]:
     """Validate/preload all sources as strict UTF-8 bytes, then write atomically with byte rollback."""
     payloads: list[tuple[Path, bytes]] = []
@@ -383,8 +392,8 @@ def _atomic_publish(sources: list[tuple[Path, Path]]) -> tuple[bool, str | None]
             payloads.append((dst, raw))
         for _, dst in sources:
             if not dst.parent.exists():
-                dst.parent.mkdir(parents=True, exist_ok=True)
                 created_dirs.append(dst.parent)
+                dst.parent.mkdir(parents=True, exist_ok=True)
             backups[dst] = dst.read_bytes() if dst.is_file() else None
     except KeyboardInterrupt:
         for directory in reversed(created_dirs):
@@ -401,8 +410,9 @@ def _atomic_publish(sources: list[tuple[Path, Path]]) -> tuple[bool, str | None]
     written: list[Path] = []
     try:
         for dst, raw in payloads:
-            _atomic_write_bytes(dst, raw)
+            # replace may commit and then raise before control returns here.
             written.append(dst)
+            _atomic_write_bytes(dst, raw)
         return True, None
     except BaseException as exc:
         rollback_errors: list[str] = []
@@ -413,7 +423,7 @@ def _atomic_publish(sources: list[tuple[Path, Path]]) -> tuple[bool, str | None]
                     dst.unlink(missing_ok=True)
                 else:
                     _atomic_write_bytes(dst, prev)
-            except Exception as rb_exc:
+            except (Exception, KeyboardInterrupt) as rb_exc:
                 rollback_errors.append(f"{dst.name}:{type(rb_exc).__name__}")
         for directory in reversed(created_dirs):
             try:
@@ -421,6 +431,8 @@ def _atomic_publish(sources: list[tuple[Path, Path]]) -> tuple[bool, str | None]
             except OSError:
                 pass
         if isinstance(exc, KeyboardInterrupt):
+            if rollback_errors:
+                raise _PublishInterrupted("rollback failed (" + ",".join(rollback_errors) + ")") from exc
             raise
         if rollback_errors:
             return False, f"publish failed ({type(exc).__name__}); rollback failed ({','.join(rollback_errors)})"
@@ -437,18 +449,24 @@ def _acquire_lock(reports_dir: Path) -> tuple[Path | None, str | None]:
     except OSError as exc:
         return None, f"cannot create run lock ({type(exc).__name__})"
     try:
-        os.write(fd, f"pid={os.getpid()}\n".encode("ascii"))
-    finally:
-        os.close(fd)
-    return lock_path, None
+        try:
+            os.write(fd, f"pid={os.getpid()}\n".encode("ascii"))
+        finally:
+            os.close(fd)
+        return lock_path, None
+    except BaseException:
+        lock_path.unlink(missing_ok=True)
+        raise
 
 
 def _check_write_access(reports_dir: Path) -> str | None:
     try:
         reports_dir.mkdir(parents=True, exist_ok=True)
         probe = reports_dir / f".write-probe-{os.getpid()}-{secrets.token_hex(4)}"
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink(missing_ok=True)
+        try:
+            probe.write_text("ok", encoding="utf-8")
+        finally:
+            probe.unlink(missing_ok=True)
         return None
     except OSError as exc:
         return f"reports directory is not writable ({type(exc).__name__})"
@@ -522,15 +540,15 @@ def run_workflow(
     def fail(code: int, message: str) -> tuple[int, str]:
         return code, _sanitize(message, secrets_list)
 
-    write_err = _check_write_access(reports_dir)
-    if write_err is not None:
-        return fail(2, write_err)
-
-    lock_path, lock_err = _acquire_lock(reports_dir)
-    if lock_err is not None:
-        return fail(2, lock_err)
-
+    temporary_tags: set[str] = set()
     try:
+        write_err = _check_write_access(reports_dir)
+        if write_err is not None:
+            return fail(2, write_err)
+        lock_path, lock_err = _acquire_lock(reports_dir)
+        if lock_err is not None:
+            return fail(2, lock_err)
+
         # --- Preflight (zero state mutation) ---
         docker_info = active_deps.run_cmd(["docker", "info"], env, 15.0)
         if docker_info.error is not None or docker_info.returncode != 0:
@@ -656,9 +674,14 @@ def run_workflow(
         restore_env["API_TOKEN"] = hardened_token
         hardened_env = dict(restore_env)
         shared_app_tag = f"aegis-app-run:{run_id.lower()}"
-        built_app_image = ""
-        shared_app_built = False
-        shared_app_in_use = False
+        prior_image = str(hardened_services.get("app", {}).get("image", ""))
+        restore_tag = f"aegis-app-restore:{run_id.lower()}"
+
+        def image_matches(tag: str, expected: str) -> bool:
+            result = active_deps.run_cmd(
+                ["docker", "image", "inspect", "--format", "{{.Id}}", tag], sanitized_base, 15.0
+            )
+            return not result.error and result.returncode == 0 and result.stdout.strip() == expected
 
         hardened_compose = cfg.repo_root / "compose.yaml"
         baseline_compose = cfg.repo_root / "compose.baseline.yaml"
@@ -671,6 +694,7 @@ def run_workflow(
         receipt_path = stage_dir / "run.json"
 
         # R9: build the shared app image once per run so both stacks run identical bytes/ID.
+        temporary_tags.add(shared_app_tag)
         build_app = active_deps.run_cmd(
             ["docker", "build", "-t", shared_app_tag, str(cfg.repo_root / "app")],
             sanitized_base,
@@ -678,28 +702,27 @@ def run_workflow(
         )
         if build_app.error is not None or build_app.returncode != 0:
             return fail(2, f"shared app image build failed ({build_app.error or f'exit {build_app.returncode}'})")
-        shared_app_built = True
-        try:
-            img_insp = active_deps.run_cmd(
-                ["docker", "image", "inspect", "--format", "{{.Id}}", shared_app_tag],
-                sanitized_base,
-                15.0,
-            )
-            built_app_image = (
-                img_insp.stdout.strip()
-                if (img_insp.error is None and img_insp.returncode == 0)
-                else ""
-            )
-            if not built_app_image:
-                return fail(2, "shared app image ID is missing after build")
-            baseline_env["APP_IMAGE"] = shared_app_tag
-            hardened_env["APP_IMAGE"] = shared_app_tag
-        except BaseException:
-            active_deps.run_cmd(["docker", "image", "rm", shared_app_tag], sanitized_base, 15.0)
-            raise
+        img_insp = active_deps.run_cmd(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", shared_app_tag], sanitized_base, 15.0
+        )
+        built_app_image = img_insp.stdout.strip() if not img_insp.error and img_insp.returncode == 0 else ""
+        if not built_app_image:
+            return fail(2, "shared app image ID is missing after build")
+        baseline_env["APP_IMAGE"] = shared_app_tag
+        hardened_env["APP_IMAGE"] = shared_app_tag
+
+        if hardened_was_running:
+            if not prior_image or not all(s.get("container_id") for s in hardened_services.values()):
+                return fail(2, "cannot restore hardened without original container and app image IDs")
+            temporary_tags.add(restore_tag)
+            pin = active_deps.run_cmd(["docker", "tag", prior_image, restore_tag], sanitized_base, 15.0)
+            if pin.error or pin.returncode or not image_matches(restore_tag, prior_image):
+                return fail(2, "cannot pin original hardened app image before down")
+            restore_env["APP_IMAGE"] = restore_tag
 
         # --- Lifecycle section with unified cleanup and hardened restore ---
-        hardened_stopped = False
+        stop_attempted = False
+        evidence_up_attempted = False
         hardened_restored_or_up = False
         baseline_started = False
         baseline_ok = False
@@ -714,6 +737,12 @@ def run_workflow(
         cleanup_error: str | None = None
         restore_error: str | None = None
         interrupted_error: str | None = None
+
+        def cleanup_failure() -> str:
+            detail = f"CLEANUP FAILED: {cleanup_error} (see docs/BASELINE.md recovery)"
+            if stop_attempted:
+                detail += f"; restore pending: APP_IMAGE={restore_tag} expected {prior_image}"
+            return detail
 
         def _recheck_baseline_clean() -> None:
             nonlocal cleanup_state, cleanup_error
@@ -749,6 +778,8 @@ def run_workflow(
             nonlocal cleanup_state, cleanup_error, cleanup_interrupted
             if not baseline_started or cleanup_state == "verified_clean":
                 return
+            if cleanup_state == "failed" and not cleanup_interrupted:
+                return
             if after_interrupt and cleanup_interrupted:
                 _recheck_baseline_clean()
                 return
@@ -767,42 +798,97 @@ def run_workflow(
                 cleanup_state = "failed"
                 cleanup_error = err
 
-        def _ensure_hardened_restored() -> None:
-            nonlocal hardened_restored_or_up, restore_error
-            if (
-                not hardened_stopped
-                or hardened_restored_or_up
-                or (baseline_started and cleanup_state != "verified_clean")
-                or restore_error is not None
-            ):
-                return
+        def restore_previous() -> str | None:
+            # A lost CLI response says nothing about the daemon's state.
+            containers, networks, err = _list_project_resources(active_deps, baseline_env, BASELINE_PROJECT, 15.0)
+            if err or containers or networks:
+                return err or "baseline resources still present"
+            current, err = _inspect_project_services(active_deps, restore_env, HARDENED_PROJECT, 15.0)
+            if err:
+                return err
+            expected = _hardened_bindings(http_port, ssh_port)
+            running = {}
+            for name, service in current.items():
+                if name not in expected:
+                    return f"unexpected service {name}"
+                if not evidence_up_attempted and (
+                    not service.get("container_id")
+                    or service["container_id"] != hardened_services.get(name, {}).get("container_id")
+                ):
+                    return f"ownership changed for {name}"
+                if service.get("state") == "running":
+                    if service.get("ports_error") or not set(service.get("ports") or []) <= expected[name]:
+                        return f"unexpected binding for {name}"
+                    running[name] = service
+            owned = _project_published_ports(running)
+            for port in (http_port, FIXED_HTTPS_PORT, ssh_port, BASELINE_APP_PORT):
+                opened, detail = active_deps.tcp_probe("127.0.0.1", port, TCP_PROBE_TIMEOUT_SECONDS)
+                if (opened and port not in owned) or (not opened and detail != "refused"):
+                    return f"port {port} occupied or uncertain ({detail})"
+            intact = running.keys() == expected.keys() and all(
+                svc.get("health") == "healthy" and set(svc.get("ports") or []) == expected[name]
+                for name, svc in running.items()
+            )
+            if intact and running["app"]["image"] == prior_image:
+                return None
+            if not image_matches(restore_tag, prior_image):
+                return "original app image tag changed or missing"
             rest = active_deps.run_cmd(
-                ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "up", "-d", "--no-build"],
-                restore_env,
-                cfg.command_timeout_seconds,
+                ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose),
+                 "up", "-d", "--no-build", "--pull", "never"],
+                restore_env, cfg.command_timeout_seconds,
             )
             if rest.error is not None or rest.returncode != 0:
-                restore_error = f"hardened restore failed ({rest.error or f'exit {rest.returncode}'})"
+                return rest.error or f"exit {rest.returncode}"
+            ready, reason, restored = _wait_hardened_ready(cfg, active_deps, restore_env, http_port, ssh_port)
+            if not ready:
+                return reason
+            if restored["app"]["image"] != prior_image:
+                return "restored app image ID mismatch"
+            return None
+
+        def _ensure_hardened_restored() -> None:
+            nonlocal hardened_restored_or_up, restore_error
+            if (not stop_attempted or hardened_restored_or_up or restore_error
+                    or (baseline_started and cleanup_state != "verified_clean")):
                 return
-            rest_ok, rest_reason, _ = _wait_hardened_ready(
-                cfg, active_deps, restore_env, http_port, ssh_port
-            )
-            if not rest_ok:
-                restore_error = f"hardened restore failed ({rest_reason})"
-                return
-            hardened_restored_or_up = True
+            try:
+                reason = restore_previous()
+            except (Exception, KeyboardInterrupt) as exc:
+                reason = type(exc).__name__
+            if reason:
+                restore_error = (f"hardened restore failed ({reason}); verify project and ports, "
+                                 f"APP_IMAGE={restore_tag} expected {prior_image} (see docs/BASELINE.md recovery)")
+                if reason == "KeyboardInterrupt":
+                    raise KeyboardInterrupt()
+            else:
+                hardened_restored_or_up = True
+                temporary_tags.add(restore_tag)
+
+        def fail_with_restore(message: str, code: int = 2) -> tuple[int, str]:
+            # A return value computed before finally would lose restore diagnostics.
+            nonlocal baseline_error
+            baseline_error = message
+            _ensure_hardened_restored()
+            return fail(2 if restore_error else code, "; ".join(filter(None, (message, restore_error))))
 
         try:
             # Stop hardened stack only after confirming ownership.
             if hardened_was_running:
+                current, err = _inspect_project_services(active_deps, restore_env, HARDENED_PROJECT, 15.0)
+                if err or current != hardened_services:
+                    return fail(2, "hardened state changed before down; retry preflight")
+                # Keep the recovery reference until either stack is verified.
+                temporary_tags.discard(restore_tag)
+                stop_attempted = True
                 stop_res = active_deps.run_cmd(
                     ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "down"],
                     hardened_env,
                     cfg.command_timeout_seconds,
                 )
                 if stop_res.error is not None or stop_res.returncode != 0:
-                    return fail(2, f"failed to stop hardened stack ({stop_res.error or f'exit {stop_res.returncode}'})")
-                hardened_stopped = True
+                    baseline_error = f"failed to stop hardened stack ({stop_res.error or f'exit {stop_res.returncode}'})"
+                    return fail_with_restore(baseline_error)
                 released, rel_reason = _wait_ports_closed(
                     active_deps,
                     (http_port, FIXED_HTTPS_PORT),
@@ -811,7 +897,7 @@ def run_workflow(
                 )
                 if not released:
                     baseline_error = f"hardened ports not released before baseline ({rel_reason})"
-                    return fail(2, baseline_error)
+                    return fail_with_restore(baseline_error)
 
             # --- Baseline phase ---
             baseline_started = True
@@ -898,15 +984,14 @@ def run_workflow(
 
             _ensure_cleanup()
             if cleanup_state != "verified_clean":
-                parts = [p for p in (baseline_error, f"CLEANUP FAILED: {cleanup_error} (see docs/BASELINE.md recovery)") if p]
+                parts = [p for p in (baseline_error, cleanup_failure()) if p]
                 return fail(2, "; ".join(parts))
 
             # --- Standalone baseline mode ---
             if mode == "baseline":
-                _ensure_hardened_restored()
                 if not baseline_ok:
-                    parts = [p for p in (baseline_error, restore_error) if p]
-                    return fail(baseline_exit_code, "; ".join(parts))
+                    return fail_with_restore(baseline_error, baseline_exit_code)
+                _ensure_hardened_restored()
                 if restore_error is not None:
                     return fail(2, restore_error)
 
@@ -937,9 +1022,7 @@ def run_workflow(
 
             # --- Full evidence mode: requires valid baseline and clean teardown ---
             if not baseline_ok:
-                _ensure_hardened_restored()
-                parts = [p for p in (baseline_error, restore_error) if p]
-                return fail(baseline_exit_code, "; ".join(parts))
+                return fail_with_restore(baseline_error, baseline_exit_code)
 
             build_hard = active_deps.run_cmd(
                 ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "build", "edge", "bastion"],
@@ -949,38 +1032,36 @@ def run_workflow(
             if build_hard.error is not None or build_hard.returncode != 0:
                 up_hard = build_hard
             else:
+                evidence_up_attempted = True
                 up_hard = active_deps.run_cmd(
                     ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "up", "-d", "--no-build"],
                     hardened_env,
                     cfg.command_timeout_seconds,
                 )
             if up_hard.error is not None or up_hard.returncode != 0:
-                _ensure_hardened_restored()
-                parts = [f"hardened compose up failed ({up_hard.error or f'exit {up_hard.returncode}'})"]
-                if restore_error is not None:
-                    parts.append(restore_error)
-                return fail(2, "; ".join(parts))
-            hardened_restored_or_up = True
-            shared_app_in_use = True
+                return fail_with_restore(f"hardened compose up failed ({up_hard.error or f'exit {up_hard.returncode}'})")
 
             hard_ok, hard_reason, hard_services = _wait_hardened_ready(
                 cfg, active_deps, hardened_env, http_port, ssh_port
             )
             if not hard_ok:
-                return fail(2, hard_reason)
+                return fail_with_restore(hard_reason)
 
             hardened_leaf, leaf_err = active_deps.leaf_fingerprint("127.0.0.1", FIXED_HTTPS_PORT, 5.0)
             if leaf_err is not None or hardened_leaf != baseline_leaf_sha:
-                return fail(2, f"hardened leaf certificate mismatch ({leaf_err or 'differs from baseline leaf'})")
+                return fail_with_restore(f"hardened leaf certificate mismatch ({leaf_err or 'differs from baseline leaf'})")
 
             hardened_app_image = str(hard_services.get("app", {}).get("image", "")).strip()
             if not hardened_app_image:
-                return fail(2, "hardened app image ID is missing")
+                return fail_with_restore("hardened app image ID is missing")
             if hardened_app_image != baseline_app_image:
-                return fail(
-                    2,
+                return fail_with_restore(
                     f"app image mismatch between baseline ({baseline_app_image}) and hardened ({hardened_app_image})",
                 )
+            temporary_tags.discard(shared_app_tag)
+            hardened_restored_or_up = True
+            if stop_attempted:
+                temporary_tags.add(restore_tag)
             audit_hard = active_deps.run_cmd(
                 [
                     cfg.python_exe,
@@ -1051,8 +1132,10 @@ def run_workflow(
                 return fail(2, pub_err or "failed to publish evidence artifacts")
 
             return fail(0, f"evidence captured and compared (run_id={run_id}, git_sha={git_sha[:7]}, all 5 artifacts and run.json published)")
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as exc:
             interrupted_error = "interrupted by user (KeyboardInterrupt)"
+            if isinstance(exc, _PublishInterrupted):
+                interrupted_error += f"; {exc}"
         except Exception as exc:
             interrupted_error = f"runner error ({type(exc).__name__})"
         finally:
@@ -1061,22 +1144,32 @@ def run_workflow(
             except BaseException as exc:
                 if interrupted_error is None:
                     interrupted_error = f"interrupted during cleanup ({type(exc).__name__})"
-            if not baseline_started or cleanup_state == "verified_clean":
+            try:
                 _ensure_hardened_restored()
-            if shared_app_built and not shared_app_in_use:
-                try:
-                    active_deps.run_cmd(["docker", "image", "rm", shared_app_tag], sanitized_base, 15.0)
-                except BaseException:
-                    pass
+            except KeyboardInterrupt:
+                interrupted_error = "interrupted during restore (KeyboardInterrupt)"
 
         parts = [interrupted_error or "runner aborted"]
+        if baseline_error:
+            parts.append(baseline_error)
         if baseline_started and cleanup_state != "verified_clean":
-            parts.append(f"CLEANUP FAILED: {cleanup_error} (see docs/BASELINE.md recovery)")
+            parts.append(cleanup_failure())
         elif restore_error is not None:
             parts.append(restore_error)
         exit_code = 130 if interrupted_error and "KeyboardInterrupt" in interrupted_error else 2
         return fail(exit_code, "; ".join(parts))
+    except KeyboardInterrupt:
+        return fail(130, "interrupted by user (KeyboardInterrupt)")
+    except OSError as exc:
+        return fail(2, f"runner I/O error ({type(exc).__name__})")
     finally:
+        for tag in temporary_tags:
+            try:
+                if tag == restore_tag and not image_matches(tag, prior_image):
+                    continue
+                active_deps.run_cmd(["docker", "image", "rm", tag], sanitized_base, 15.0)
+            except (Exception, KeyboardInterrupt):
+                pass
         if stage_dir is not None:
             shutil.rmtree(stage_dir, ignore_errors=True)
         if lock_path is not None:
