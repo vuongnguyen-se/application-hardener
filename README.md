@@ -49,6 +49,27 @@ Host ports `3000` etc. belong to another local stack and are never used by Aegis
 verify and rotate them: [`docs/tls.md`](./docs/tls.md). It also creates the lab SSH key; how to
 connect, run the brute-force demo and lift bans: [`docs/ssh.md`](./docs/ssh.md).
 
+## Evidence: baseline vs hardened
+
+The same 34-check audit runs against a deliberately insecure baseline stack
+([`docs/BASELINE.md`](./docs/BASELINE.md)) and then the hardened stack (`.\aegis.ps1 evidence`).
+
+| | Baseline | Hardened |
+|---|---|---|
+| Audit score (weighted) | **33** / 100, FAIL | **100** / 100, PASS (34/34) |
+| TLS 1.0 / 1.1 | accepted | refused (protocol-version alert) |
+| Security headers (HSTS, CSP, nosniff, XFO, Referrer, Permissions, COOP/CORP) | 1 of 9 checks pass | 9 of 9 pass |
+| Nginx version in `Server` header | `nginx/1.27.5` | `nginx` |
+| App port from the host | `127.0.0.1:3001` reachable | not published |
+| `/.env`, `TRACE`, plain HTTP | 200, 200, no redirect | 404, 405, 308 to HTTPS |
+| Rate limit (25-request burst) | no 429 | 429 from request 7 |
+| fail2ban `sshd` jail | no bastion | active |
+
+Recorded on 24 Dec 2026 from commit `279457d`, on a clean Linux host (Docker Engine 29.10.2,
+non-root user). The baseline score depends on the host: local datastores on 5432/3306 lower it.
+Full results: [`reports/score.md`](./reports/score.md), [`reports/after.md`](./reports/after.md),
+[`reports/before.md`](./reports/before.md).
+
 ## Plan
 
 - Plan index: [`plans/261220-0605-aegis-hardened-edge/plan.md`](./plans/261220-0605-aegis-hardened-edge/plan.md)
