@@ -45,6 +45,7 @@ HARDENED_PROJECT = "aegis"
 BASELINE_APP_PORT = 3001
 HARDENED_APP_INTERNAL_PORT = 3080
 FIXED_HTTPS_PORT = 8443
+TCP_PROBE_TIMEOUT_SECONDS = p5.AuditConfig().connect_timeout
 LOCK_FILENAME = ".aegis-evidence.lock"
 PEM_BLOCK_RE = re.compile(r"-----BEGIN CERTIFICATE-----\s+(.*?)\s+-----END CERTIFICATE-----", re.S)
 
@@ -270,7 +271,7 @@ def _wait_ports_closed(
     while True:
         unconfirmed = []
         for port in ports:
-            probe_timeout = bh._remaining_budget(deadline, deps.monotonic, 1.0)
+            probe_timeout = bh._remaining_budget(deadline, deps.monotonic, TCP_PROBE_TIMEOUT_SECONDS)
             if probe_timeout is None:
                 unconfirmed.append(f"{port}:deadline")
                 continue
@@ -587,7 +588,9 @@ def run_workflow(
                 f"(containers={left_containers}, networks={left_networks}); verify and clean before retrying",
             )
 
-        app_open, app_detail = active_deps.tcp_probe("127.0.0.1", BASELINE_APP_PORT, 1.5)
+        app_open, app_detail = active_deps.tcp_probe(
+            "127.0.0.1", BASELINE_APP_PORT, TCP_PROBE_TIMEOUT_SECONDS
+        )
         if app_open:
             return fail(2, f"port {BASELINE_APP_PORT} is already in use; stop owner before running baseline")
         if app_detail != "refused":
@@ -600,13 +603,13 @@ def run_workflow(
         hardened_ports = _project_published_ports(hardened_services)
 
         for port in (http_port, FIXED_HTTPS_PORT):
-            is_open, detail = active_deps.tcp_probe("127.0.0.1", port, 1.5)
+            is_open, detail = active_deps.tcp_probe("127.0.0.1", port, TCP_PROBE_TIMEOUT_SECONDS)
             if is_open and port not in hardened_ports:
                 return fail(2, f"port {port} is occupied by a process outside project {HARDENED_PROJECT}")
             if not is_open and detail != "refused":
                 return fail(2, f"port {port} state inconclusive ({detail})")
         if not hardened_was_running:
-            ssh_open, ssh_detail = active_deps.tcp_probe("127.0.0.1", ssh_port, 1.5)
+            ssh_open, ssh_detail = active_deps.tcp_probe("127.0.0.1", ssh_port, TCP_PROBE_TIMEOUT_SECONDS)
             if ssh_open:
                 return fail(2, f"port {ssh_port} is occupied by a process outside project {HARDENED_PROJECT}")
             if ssh_detail != "refused":

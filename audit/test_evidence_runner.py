@@ -702,6 +702,42 @@ class EvidenceRunnerTests(unittest.TestCase):
             self.assertIn("inconclusive", msg)
             self.assertFalse(any("up" in c or "down" in c for c in h.calls))
 
+        # R12: probe timeout matches P5 (3.0s) in both preflight and _wait_ports_closed, capped by deadline.
+        self.assertGreaterEqual(er.TCP_PROBE_TIMEOUT_SECONDS, 3.0)
+        seen_timeouts: list[float] = []
+
+        def recording_probe(host: str, port: int, timeout: float) -> tuple[bool, str]:
+            seen_timeouts.append(timeout)
+            return (False, "refused") if timeout >= 2.5 else (False, "timeout")
+
+        deps_ok = er.RunnerDeps(tcp_probe=recording_probe)
+        ok, reason = er._wait_ports_closed(deps_ok, (3001,), 5.0, 0.2)
+        self.assertTrue(ok, reason)
+        self.assertGreaterEqual(seen_timeouts[0], 2.9)
+
+        seen_cap: list[float] = []
+        er._wait_ports_closed(
+            er.RunnerDeps(
+                tcp_probe=lambda h, p, t: (seen_cap.append(t), (False, "refused"))[1],
+                monotonic=lambda: 0.0,
+                sleeper=lambda s: None,
+            ),
+            (3001,),
+            1.2,
+            0.2,
+        )
+        self.assertAlmostEqual(seen_cap[0], 1.2, places=6)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness()
+            preflight_timeouts: list[float] = []
+            deps = h.deps()
+            deps.tcp_probe = lambda host, port, timeout: (preflight_timeouts.append(timeout), (False, "refused"))[1]
+            rc, msg = er.run_workflow("baseline", er.RunnerConfig(repo_root=repo), deps, base_env={})
+            self.assertEqual(rc, 0, msg)
+            self.assertTrue(all(t >= 3.0 for t in preflight_timeouts), preflight_timeouts)
+
     def test_r13_invalid_utf8_and_midway_write_failure_preserve_all_prior_bytes(self) -> None:
         names = ("before.json", "before.md", "after.json", "after.md", "score.md")
         for corrupt_name in names:
