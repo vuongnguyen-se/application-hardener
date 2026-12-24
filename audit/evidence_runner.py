@@ -266,14 +266,29 @@ def _wait_ports_closed(
     poll_interval_seconds: float,
 ) -> tuple[bool, str]:
     deadline = deps.monotonic() + timeout_seconds
+    unconfirmed: list[str] = []
     while True:
-        still_open = [p for p in ports if deps.tcp_probe("127.0.0.1", p, 1.0)[0]]
-        if not still_open:
+        unconfirmed = []
+        for port in ports:
+            probe_timeout = bh._remaining_budget(deadline, deps.monotonic, 1.0)
+            if probe_timeout is None:
+                unconfirmed.append(f"{port}:deadline")
+                continue
+            reachable, detail = deps.tcp_probe("127.0.0.1", port, probe_timeout)
+            if reachable:
+                unconfirmed.append(f"{port}:connected")
+            elif detail != "refused":
+                unconfirmed.append(f"{port}:{detail or 'inconclusive'}")
+        if not unconfirmed:
+            if deps.monotonic() >= deadline:
+                return False, "port release check finished after deadline"
             return True, "closed"
         remaining = deadline - deps.monotonic()
         if remaining <= 0:
-            return False, f"port(s) still open: {','.join(str(p) for p in still_open)}"
+            return False, f"port(s) not confirmed closed: {','.join(unconfirmed)}"
         deps.sleeper(min(poll_interval_seconds, remaining))
+        if deps.monotonic() >= deadline:
+            return False, f"port(s) not confirmed closed: {','.join(unconfirmed)}"
 
 
 def _wait_hardened_ready(
@@ -526,9 +541,11 @@ def run_workflow(
                 f"(containers={left_containers}, networks={left_networks}); verify and clean before retrying",
             )
 
-        app_open, _ = active_deps.tcp_probe("127.0.0.1", BASELINE_APP_PORT, 1.5)
+        app_open, app_detail = active_deps.tcp_probe("127.0.0.1", BASELINE_APP_PORT, 1.5)
         if app_open:
             return fail(2, f"port {BASELINE_APP_PORT} is already in use; stop owner before running baseline")
+        if app_detail != "refused":
+            return fail(2, f"port {BASELINE_APP_PORT} state inconclusive ({app_detail}); cannot confirm free")
 
         hardened_services, h_err = _inspect_project_services(active_deps, env, HARDENED_PROJECT, 15.0)
         if h_err is not None:
@@ -537,13 +554,17 @@ def run_workflow(
         hardened_ports = _project_published_ports(hardened_services)
 
         for port in (http_port, FIXED_HTTPS_PORT):
-            is_open, _ = active_deps.tcp_probe("127.0.0.1", port, 1.5)
+            is_open, detail = active_deps.tcp_probe("127.0.0.1", port, 1.5)
             if is_open and port not in hardened_ports:
                 return fail(2, f"port {port} is occupied by a process outside project {HARDENED_PROJECT}")
+            if not is_open and detail != "refused":
+                return fail(2, f"port {port} state inconclusive ({detail})")
         if not hardened_was_running:
-            ssh_open, _ = active_deps.tcp_probe("127.0.0.1", ssh_port, 1.5)
+            ssh_open, ssh_detail = active_deps.tcp_probe("127.0.0.1", ssh_port, 1.5)
             if ssh_open:
                 return fail(2, f"port {ssh_port} is occupied by a process outside project {HARDENED_PROJECT}")
+            if ssh_detail != "refused":
+                return fail(2, f"port {ssh_port} state inconclusive ({ssh_detail})")
 
         baseline_token = active_deps.token_factory()
         if not _valid_token(baseline_token) or baseline_token == hardened_token:

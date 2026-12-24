@@ -560,6 +560,43 @@ class EvidenceRunnerTests(unittest.TestCase):
             self.assertAlmostEqual(timeouts_seen[0], 0.5, places=6)
             self.assertEqual((repo / "reports" / "score.md").read_text(encoding="utf-8"), "previous-good")
 
+    def test_r12_wait_ports_closed_requires_refused_and_retries_inconclusive(self) -> None:
+        for label, results, expected_ok, expected_text in (
+            ("connected", [(True, "connected")], False, "3001:connected"),
+            ("refused", [(False, "refused")], True, "closed"),
+            ("timeout", [(False, "timeout")], False, "3001:timeout"),
+            ("os_error", [(False, "os_error:13")], False, "3001:os_error:13"),
+            ("timeout_then_refused", [(False, "timeout"), (False, "refused")], True, "closed"),
+        ):
+            with self.subTest(label=label):
+                clock = {"now": 0.0}
+                idx = {"n": 0}
+
+                def probe(host: str, port: int, timeout: float, seq: list[tuple[bool, str]] = results) -> tuple[bool, str]:
+                    pos = min(idx["n"], len(seq) - 1)
+                    idx["n"] += 1
+                    return seq[pos]
+
+                deps = er.RunnerDeps(
+                    tcp_probe=probe,
+                    monotonic=lambda: clock["now"],
+                    sleeper=lambda s: clock.__setitem__("now", clock["now"] + max(s, 0.1)),
+                )
+                ok, reason = er._wait_ports_closed(deps, (3001,), 2.0, 0.5)
+                self.assertEqual(ok, expected_ok, f"{label}: {reason}")
+                self.assertIn(expected_text, reason)
+
+        # Preflight rejects inconclusive 3001 timeout without mutating Compose.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness()
+            deps = h.deps()
+            deps.tcp_probe = lambda host, port, timeout: (False, "timeout") if port == 3001 else (False, "refused")
+            rc, msg = er.run_workflow("baseline", er.RunnerConfig(repo_root=repo), deps, base_env={})
+            self.assertEqual(rc, 2)
+            self.assertIn("inconclusive", msg)
+            self.assertFalse(any("up" in c or "down" in c for c in h.calls))
+
 
 if __name__ == "__main__":
     unittest.main()
