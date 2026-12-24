@@ -189,20 +189,34 @@ def _inspect_project_services(
     env: dict[str, str],
     project: str,
     timeout: float,
+    *,
+    deadline: float | None = None,
+    monotonic: Callable[[], float] | None = None,
 ) -> tuple[dict[str, dict[str, object]], str | None]:
+    clock = deps.monotonic if monotonic is None else monotonic
+    ps_timeout = bh._remaining_budget(deadline, clock, timeout) if deadline is not None else timeout
+    if ps_timeout is None:
+        return {}, "deadline exceeded before docker ps"
     listed = deps.run_cmd(
         ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.ID}}"],
         env,
-        timeout,
+        ps_timeout,
     )
     if listed.error is not None or listed.returncode != 0:
         return {}, f"docker ps failed ({listed.error or f'exit {listed.returncode}'})"
+    if deadline is not None and clock() >= deadline:
+        return {}, "docker ps finished after deadline"
     ids = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
     if not ids:
         return {}, None
-    insp = deps.run_cmd(["docker", "inspect", *ids], env, timeout)
+    insp_timeout = bh._remaining_budget(deadline, clock, timeout) if deadline is not None else timeout
+    if insp_timeout is None:
+        return {}, "deadline exceeded before docker inspect"
+    insp = deps.run_cmd(["docker", "inspect", *ids], env, insp_timeout)
     if insp.error is not None or insp.returncode != 0:
         return {}, f"docker inspect failed ({insp.error or f'exit {insp.returncode}'})"
+    if deadline is not None and clock() >= deadline:
+        return {}, "docker inspect finished after deadline"
     try:
         items = json.loads(insp.stdout)
     except json.JSONDecodeError:
@@ -275,8 +289,13 @@ def _wait_hardened_ready(
         "app": frozenset(),
         "bastion": frozenset({f"127.0.0.1:{ssh_port}->22/tcp"}),
     }
+    services: dict[str, dict[str, object]] = {}
     while True:
-        services, err = _inspect_project_services(deps, env, HARDENED_PROJECT, 15.0)
+        if deps.monotonic() >= deadline:
+            return False, "hardened readiness timeout: deadline exceeded before inspect", services
+        services, err = _inspect_project_services(
+            deps, env, HARDENED_PROJECT, 15.0, deadline=deadline, monotonic=deps.monotonic
+        )
         reason = ""
         if err is not None:
             reason = err
@@ -298,11 +317,15 @@ def _wait_hardened_ready(
                     reason = f"hardened {svc} port binding mismatch"
                     break
         if not reason:
+            if deps.monotonic() >= deadline:
+                return False, "hardened readiness timeout: readiness finished after deadline", services
             return True, "ready", services
         remaining = deadline - deps.monotonic()
-        if remaining <= 0:
+        if remaining <= 0 or "deadline" in reason:
             return False, f"hardened readiness timeout: {reason}", services
         deps.sleeper(min(cfg.poll_interval_seconds, remaining))
+        if deps.monotonic() >= deadline:
+            return False, f"hardened readiness timeout: {reason}", services
 
 
 def _atomic_publish(sources: list[tuple[Path, Path]]) -> tuple[bool, str | None]:

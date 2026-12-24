@@ -528,6 +528,38 @@ class EvidenceRunnerTests(unittest.TestCase):
             self.assertTrue(h.hardened_running, "hardened must be restored after rejected baseline")
             self.assertEqual((repo / "reports" / "score.md").read_text(encoding="utf-8"), "previous-good")
 
+    def test_r11_hardened_readiness_enforces_shared_deadline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness()
+            clock = {"now": 0.0}
+            timeouts_seen: list[float] = []
+            orig_run = h.run_cmd
+
+            def slow_hardened_run(args: list[str], env: dict[str, str], timeout: float) -> bh.ExecResult:
+                if h.hardened_phase and args[:2] in (["docker", "ps"], ["docker", "inspect"]):
+                    timeouts_seen.append(timeout)
+                    clock["now"] += 1.0
+                return orig_run(args, env, timeout)
+
+            deps = h.deps()
+            deps.run_cmd = slow_hardened_run
+            deps.monotonic = lambda: clock["now"]
+            deps.sleeper = lambda s: clock.__setitem__("now", clock["now"] + s)
+            rc, msg = er.run_workflow(
+                "evidence",
+                er.RunnerConfig(repo_root=repo, ready_timeout_seconds=0.5, poll_interval_seconds=0.1),
+                deps,
+                base_env={},
+            )
+            self.assertEqual(rc, 2)
+            self.assertIn("hardened readiness timeout", msg)
+            self.assertIn("deadline", msg)
+            self.assertNotIn("audit_hardened", h.env_seen)
+            self.assertEqual(len(timeouts_seen), 1)
+            self.assertAlmostEqual(timeouts_seen[0], 0.5, places=6)
+            self.assertEqual((repo / "reports" / "score.md").read_text(encoding="utf-8"), "previous-good")
+
 
 if __name__ == "__main__":
     unittest.main()
