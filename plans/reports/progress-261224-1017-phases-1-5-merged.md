@@ -68,8 +68,9 @@ Open PRs:
 4. After P6-08: P7-03 `ARCHITECTURE.md`, P7-10 and P7-11 observability profile, then P7-09
    README final pass.
 5. Phase 8 (A): P8-01 CI lint jobs, P8-02 CI smoke, P8-05 and P8-06 Ansible role and docs,
-   P8-09 scheduled audit. The hadolint work in `9d76a5a` mentions a CI workflow, but no
-   workflow file or `p08` branch is on GitHub yet, so check the other device for unpushed work.
+   P8-09 scheduled audit. The P8-01 CI workflow (8 lint and test jobs) was built on the other
+   device on 23 Dec and passes locally. It is not on GitHub yet: pushing a workflow file needs
+   the GitHub `workflow` permission on that device's token. Grant it, push, and open the CI PR.
 
 ### Dev B
 1. **Review PR #11 and PR #12**, then re-review PR #9 once Dev A pushes the fixes.
@@ -106,4 +107,4 @@ P6-01..04 -> P6-05/06 -> P6-07 -> P6-08
 ## Open questions
 
 - Who enables GitHub private vulnerability reporting (repo admin setting) for `SECURITY.md`?
-- Is the P8-01 CI workflow (hadolint) committed anywhere, or only on the other device?
+- When will the CI workflow branch be pushed from the other device (needs the `workflow` scope)?
