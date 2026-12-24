@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -362,8 +363,14 @@ class EvidenceRunnerTests(unittest.TestCase):
                     self.assertEqual(a in h.tags, state == "reassigned")
                     # A different owner recreates A with the very same ID.
                     h.tags[a] = image
-                    child = subprocess.run(
-                        [sys.executable, "-B", "-c", """
+                    before, remaining, removed = self._restart_sweep(scope, c, h.tags)
+                    self.assertEqual(before, {b: image})
+                    self.assertEqual(removed, [b])
+                    self.assertEqual(remaining, {a: image, c: image})
+
+    def _restart_sweep(self, scope, active, tags):
+        child = subprocess.run(
+            [sys.executable, "-B", "-c", """
 import json, sys
 from pathlib import Path
 from unittest.mock import patch
@@ -375,13 +382,71 @@ with patch.object(Path, "home", return_value=Path(home)):
     before = json.loads((Path.home() / ".aegis" / "image-tags" / (scope + ".json")).read_bytes())
     er._retire_app_tags(h.deps(), {}, scope, {active: h.tags[active]}, active, True)
     print(json.dumps([before, h.tags, [cmd[-1] for cmd in h.calls if cmd[1:3] == ["image", "rm"]]]))
-""", str(self.state_home), scope, c, json.dumps(h.tags)],
-                        cwd=AUDIT_DIR, capture_output=True, text=True, timeout=15, check=True,
-                    )
-                    before, remaining, removed = json.loads(child.stdout)
-                    self.assertEqual(before, {b: image})
-                    self.assertEqual(removed, [b])
+""", str(self.state_home), scope, active, json.dumps(tags)],
+            cwd=AUDIT_DIR, capture_output=True, text=True, timeout=15, check=True,
+        )
+        return json.loads(child.stdout)
+
+    def test_r22_restart_after_lost_ownership_write_error(self):
+        a, c = [f"aegis-app-run:20261224t000000z-{n:08x}" for n in (1, 3)]
+        image = "sha256:original"
+        replace = er.os.replace
+        for state in ("missing", "reassigned"):
+            for fault in ("before", "after", "persistent"):
+                with self.subTest(state=state, fault=fault):
+                    scope = f"{state}-{fault}"
+                    ledger = self.state_home / ".aegis" / "image-tags" / f"{scope}.json"
+                    h = _FakeHarness()
+                    h.tags = {a: image, c: image}
+                    er._retire_app_tags(h.deps(), {}, scope, {a: image}, a, True)
+                    if state == "missing":
+                        del h.tags[a]
+                    else:
+                        h.tags[a] = "sha256:other"
+                    attempts = 0
+
+                    def fail_write(src, dst):
+                        nonlocal attempts
+                        if dst == ledger and a not in json.loads(Path(src).read_bytes()):
+                            attempts += 1
+                            if fault == "persistent":
+                                raise OSError("disk unavailable")
+                            if attempts == 1:
+                                if fault == "after":
+                                    replace(src, dst)
+                                raise PermissionError("temporary lock")
+                        replace(src, dst)
+
+                    with patch.object(er.os, "replace", fail_write), self.assertRaises(OSError):
+                        er._retire_app_tags(h.deps(), {}, scope, {c: image}, c, True)
+                    self.assertFalse(any(cmd[1:3] == ["image", "rm"] for cmd in h.calls))
+                    h.tags[a] = image
+                    before, remaining, removed = self._restart_sweep(scope, c, h.tags)
+                    self.assertEqual(removed, [])
                     self.assertEqual(remaining, {a: image, c: image})
+                    self.assertEqual(json.loads(ledger.read_bytes()), {c: image})
+                    self.assertEqual(attempts, 2)
+                    if fault != "persistent":
+                        self.assertEqual(before, {c: image})
+
+    def test_r22_persistent_write_error_preserves_workflow_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(baseline_ready=False)
+            replace = er.os.replace
+
+            def fail_relinquish(src, dst):
+                if Path(dst).parent.name == "image-tags" and json.loads(Path(src).read_bytes()) == {}:
+                    raise PermissionError("locked")
+                replace(src, dst)
+
+            with patch.object(er.os, "replace", fail_relinquish), patch.object(sys, "stderr", io.StringIO()) as err:
+                rc, msg = self.run_round(repo, h)
+            self.assertEqual(rc, 2)
+            self.assertIn("baseline not ready", msg)
+            self.assertIn("image tag cleanup deferred (PermissionError)", err.getvalue())
+            self.assertFalse(any(cmd[1:3] == ["image", "rm"] for cmd in h.calls))
+            self.assertFalse((repo / "reports" / er.LOCK_FILENAME).exists())
 
     def test_r22_ledger_write_failure_blocks_removal(self):
         tag = "aegis-app-run:20261224t000000z-12345678"
@@ -410,7 +475,7 @@ with patch.object(Path, "home", return_value=Path(home)):
                         er._retire_app_tags(h.deps(), {}, case, h.tags.copy(), None, True)
                 self.assertTrue(injected)
                 self.assertFalse(any(cmd[1:3] == ["image", "rm"] for cmd in h.calls))
-                self.assertEqual(json.loads(ledger.read_bytes()), {tag: image} if case == "io_error" else {})
+                self.assertEqual(json.loads(ledger.read_bytes()), {})
 
     def test_r22_uncertain_remove_never_reclaims_tag(self):
         tag = "aegis-app-run:20261224t000000z-12345678"

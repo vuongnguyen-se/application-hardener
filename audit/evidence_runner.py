@@ -528,6 +528,13 @@ def _retire_app_tags(
     owned = json.loads(ledger.read_bytes()) if ledger.exists() else {}
     if not isinstance(owned, dict):
         raise ValueError("invalid tag ledger")
+    # An interrupted check may have observed loss of ownership without
+    # committing it. Never reuse that entry, even if the ID matches again.
+    if "_pending" in owned:
+        pending = owned.pop("_pending")
+        if not isinstance(pending, str) or pending not in owned:
+            raise ValueError("invalid pending tag")
+        del owned[pending]
     owned.update(created)
     if not all(
         re.fullmatch(r"aegis-app-(?:run|restore):[0-9]{8}t[0-9]{6}z-[0-9a-f]{8}", tag)
@@ -536,15 +543,17 @@ def _retire_app_tags(
     ):
         raise ValueError("invalid tag ledger")
 
-    def save() -> None:
-        _atomic_write_bytes(ledger, json.dumps(owned, sort_keys=True).encode("utf-8"))
+    def save(*, pending: str | None = None) -> None:
+        snapshot = owned if pending is None else {**owned, "_pending": pending}
+        _atomic_write_bytes(ledger, json.dumps(snapshot, sort_keys=True).encode("utf-8"))
 
     def relinquish(tag: str) -> None:
         del owned[tag]
         try:
             save()
-        except KeyboardInterrupt:
-            # The interrupt may have landed on either side of os.replace.
+        except (OSError, KeyboardInterrupt):
+            # Retry once on either side of replace, then abort this sweep
+            # even on success. The previous snapshot already guards this tag.
             save()
             raise
 
@@ -567,8 +576,16 @@ def _retire_app_tags(
     for tag in sorted(candidates):
         expected = owned[tag]
         lookup = ["docker", "image", "ls", "--no-trunc", "-q", tag]
-        check = deps.run_cmd(lookup, env, 15.0)
+        # Arm the guard before observing Docker. A failed lookup provides
+        # no new evidence, so the existing entry remains eligible for retry.
+        save(pending=tag)
+        try:
+            check = deps.run_cmd(lookup, env, 15.0)
+        except KeyboardInterrupt:
+            save()
+            raise
         if check.error or check.returncode:
+            save()
             raise RuntimeError("cannot verify image tag")
         actual = check.stdout.strip()
         if actual != expected:
@@ -577,6 +594,7 @@ def _retire_app_tags(
             continue
         aliases = {tag, "docker.io/" + tag, "docker.io/library/" + tag, "library/" + tag}
         if used.intersection(aliases | {expected, expected[7:], expected[7:19]}):
+            save()
             continue
         # A lost reply can mean Docker already removed the alias. Never leave
         # stale authority on disk while a destructive command is in flight.
