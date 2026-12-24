@@ -142,8 +142,9 @@ To change a decision, add a new entry that supersedes the old one; do not rewrit
   header, but the bastion is also on `app-net`.
 - **Decision:** accepted risk. A bastion user can forge the `clientIp` that `/api/whoami`
   reports; the value is diagnostic only and drives no access decision.
-- **Consequences:** recorded as residual risk in the threat model. If `clientIp` ever drives
-  auth or rate limits, trust it only from the edge's address.
+- **Consequences:** to be recorded as residual risk in the threat model (`docs/THREAT-MODEL.md`,
+  pending in PR #11, entries S4 and A4). If `clientIp` ever drives auth or rate limits, trust
+  it only from the edge's address.
 
 ## 15. Bastion egress locked with iptables
 
