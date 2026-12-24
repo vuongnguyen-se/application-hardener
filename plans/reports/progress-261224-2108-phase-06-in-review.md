@@ -40,7 +40,7 @@ Task board: unchanged at 33/70 ticked on `main`. P6-01..07 are done in code but 
 ## What is left (changes from the morning note)
 
 ### Dev B
-1. Phase 6: fix the 4 review items, merge `main`, and open the PR.
+1. Phase 6: fix the 4 review items in issue #14, merge `main`, and open the PR.
 2. Review PRs #11, #12 and #13.
 3. Tick P5 in `TASKS.md` and set the phase-03/05 plan files to done. This can go in the Phase 6 PR.
 
@@ -53,5 +53,3 @@ Task board: unchanged at 33/70 ticked on `main`. P6-01..07 are done in code but 
 
 - Should the README evidence numbers come from the Linux run in this review (33 → 100) or from
   a fresh WSL run by Dev B?
-- Where should the Phase 6 review go before a PR exists: a new issue (as for Phases 2-5), or a
-  comment on the PR once it opens?
