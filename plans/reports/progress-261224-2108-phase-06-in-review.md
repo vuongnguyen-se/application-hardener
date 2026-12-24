@@ -20,7 +20,7 @@ only the changes since that note are listed here.
 **Dev A**
 - 10:19: opened PR #13 (this progress record).
 - Evening: reviewed and ran Phase 6 on Windows and on a clean Linux host. See
-  `review-261224-2108-phase-06-baseline-evidence.md`.
+  `review-261224-2108-phase-06-baseline-evidence.md`, posted for Dev B as issue #14.
   - The Linux evidence run went from 33 to 100 (PASS 34/34), a gain of +67 against the 40 target.
   - Teardown, Ctrl-C recovery and a deterministic `score.md` were all confirmed.
   - On Windows the baseline works, but the hardened audit fails here because of local Postgres
