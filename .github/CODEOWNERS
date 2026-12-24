@@ -35,3 +35,13 @@
 /docs/DEMO.md        @vuongnguyen-se
 /CHANGELOG.md        @vuongnguyen-se
 /audit/logwatch.py   @NguyenTrung1375
+
+# Shared files: each holds blocks owned by both lanes (see the ownership matrix in
+# docs/CONTRIBUTING.md), so both developers are owners. These come last so they win
+# over the lane rules above. GitHub skips the PR author, so the other developer reviews.
+/compose.yaml        @vuongnguyen-se @NguyenTrung1375
+/aegis.ps1           @vuongnguyen-se @NguyenTrung1375
+/Makefile            @vuongnguyen-se @NguyenTrung1375
+/.env.example        @vuongnguyen-se @NguyenTrung1375
+/.github/CODEOWNERS  @vuongnguyen-se @NguyenTrung1375
+/.github/pull_request_template.md @vuongnguyen-se @NguyenTrung1375

@@ -46,6 +46,12 @@ developer. The task board is
 `.github/CODEOWNERS` maps these paths to the **other** lane, so GitHub requests the right
 reviewer automatically.
 
+Shared files (`compose.yaml`, `aegis.ps1`, `Makefile`, `.env.example`, `.github/CODEOWNERS`,
+the PR template) list **both** developers, because CODEOWNERS cannot match a block inside a
+file. GitHub cannot request the author, so it requests the other developer, who reviews the
+change by hand like any other. If you edit a block the other lane owns (see the table above),
+say so in the PR description so the reviewer checks it as that block's owner.
+
 ## Review flow
 
 1. **Author** opens the PR with the template filled in and real verify output, and requests
