@@ -944,6 +944,39 @@ class EvidenceRunnerTests(unittest.TestCase):
             self.assertFalse(h.hardened_running, "must not restore hardened when port release check was interrupted")
             self.assertIn("CLEANUP FAILED", msg)
 
+    def test_r17_keyboard_interrupt_during_publish_rolls_back_root_and_archive(self) -> None:
+        names = ("before.json", "before.md", "after.json", "after.md", "score.md", "run.json")
+        total_writes = len(names) * 2
+        for interrupt_at in range(1, total_writes + 1):
+            with self.subTest(interrupt_at=interrupt_at), tempfile.TemporaryDirectory() as tmp:
+                repo = _make_repo(Path(tmp))
+                (repo / "reports" / "run.json").write_bytes(b"previous-receipt")
+                prior = {name: (repo / "reports" / name).read_bytes() for name in names}
+                h = _FakeHarness(hardened_running=True)
+                orig_writer = er._atomic_write_bytes
+                writes = {"n": 0}
+
+                def interrupting_writer(path: Path, data: bytes, target_idx: int = interrupt_at) -> None:
+                    writes["n"] += 1
+                    if writes["n"] == target_idx:
+                        raise KeyboardInterrupt()
+                    orig_writer(path, data)
+
+                er._atomic_write_bytes = interrupting_writer
+                try:
+                    rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), h.deps(), base_env={})
+                finally:
+                    er._atomic_write_bytes = orig_writer
+
+                self.assertEqual(rc, 130, f"write {interrupt_at}: {msg}")
+                self.assertIn("KeyboardInterrupt", msg)
+                self.assertFalse((repo / "reports" / er.LOCK_FILENAME).exists())
+                for name in names:
+                    self.assertEqual((repo / "reports" / name).read_bytes(), prior[name], f"{name} @ {interrupt_at}")
+                runs_dir = repo / "reports" / "runs"
+                if runs_dir.exists():
+                    self.assertEqual(list(runs_dir.iterdir()), [], f"no partial archive allowed @ {interrupt_at}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -360,7 +360,7 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp_path, path)
-    except Exception:
+    except BaseException:
         if tmp_path is not None:
             try:
                 tmp_path.unlink(missing_ok=True)
@@ -373,6 +373,7 @@ def _atomic_publish(sources: list[tuple[Path, Path]]) -> tuple[bool, str | None]
     """Validate/preload all sources as strict UTF-8 bytes, then write atomically with byte rollback."""
     payloads: list[tuple[Path, bytes]] = []
     backups: dict[Path, bytes | None] = {}
+    created_dirs: list[Path] = []
     try:
         for src, dst in sources:
             if not src.is_file():
@@ -381,8 +382,17 @@ def _atomic_publish(sources: list[tuple[Path, Path]]) -> tuple[bool, str | None]
             raw.decode("utf-8")
             payloads.append((dst, raw))
         for _, dst in sources:
-            dst.parent.mkdir(parents=True, exist_ok=True)
+            if not dst.parent.exists():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                created_dirs.append(dst.parent)
             backups[dst] = dst.read_bytes() if dst.is_file() else None
+    except KeyboardInterrupt:
+        for directory in reversed(created_dirs):
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
+        raise
     except UnicodeDecodeError:
         return False, "publish failed (invalid UTF-8 in staged artifact)"
     except Exception as exc:
@@ -394,7 +404,7 @@ def _atomic_publish(sources: list[tuple[Path, Path]]) -> tuple[bool, str | None]
             _atomic_write_bytes(dst, raw)
             written.append(dst)
         return True, None
-    except Exception as exc:
+    except BaseException as exc:
         rollback_errors: list[str] = []
         for dst in reversed(written):
             prev = backups.get(dst)
@@ -405,6 +415,13 @@ def _atomic_publish(sources: list[tuple[Path, Path]]) -> tuple[bool, str | None]
                     _atomic_write_bytes(dst, prev)
             except Exception as rb_exc:
                 rollback_errors.append(f"{dst.name}:{type(rb_exc).__name__}")
+        for directory in reversed(created_dirs):
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
+        if isinstance(exc, KeyboardInterrupt):
+            raise
         if rollback_errors:
             return False, f"publish failed ({type(exc).__name__}); rollback failed ({','.join(rollback_errors)})"
         return False, f"publish failed ({type(exc).__name__})"
