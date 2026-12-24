@@ -148,6 +148,21 @@ class _FakeHarness:
             return bh.ExecResult(127, "", "", error="missing_command")
         if args[:2] == ["docker", "info"] or args[:3] == ["docker", "compose", "version"]:
             return bh.ExecResult(0, "ok\n", "")
+        if args[:2] == ["docker", "build"]:
+            self.env_seen["shared_app_build"] = dict(env)
+            return bh.ExecResult(0, "", "")
+        if args[:3] == ["docker", "image", "inspect"]:
+            return bh.ExecResult(0, "sha256:app-same\n", "")
+        if args[:3] == ["docker", "image", "rm"]:
+            return bh.ExecResult(0, "", "")
+        if args[:2] == ["docker", "compose"] and "build" in args:
+            if er.BASELINE_PROJECT in args:
+                self.env_seen["baseline_build"] = dict(env)
+                if self.baseline_up_fail:
+                    return bh.ExecResult(1, "", "build failed")
+            else:
+                self.env_seen["hardened_build"] = dict(env)
+            return bh.ExecResult(0, "", "")
         if args[:2] == ["git", "-C"]:
             return bh.ExecResult(0, "deadbeef1234567\n", "")
         if args[:3] == ["docker", "ps", "-a"]:
@@ -563,6 +578,8 @@ class EvidenceRunnerTests(unittest.TestCase):
                 orig_run = h.run_cmd
 
                 def patched_run(args: list[str], env: dict[str, str], timeout: float, bi: str = base_img, hi: str = hard_img) -> bh.ExecResult:
+                    if args[:3] == ["docker", "image", "inspect"] and bi:
+                        return bh.ExecResult(0, f"{bi}\n", "")
                     res = orig_run(args, env, timeout)
                     if args[:2] == ["docker", "inspect"] and res.returncode == 0:
                         items = json.loads(res.stdout)
@@ -583,6 +600,23 @@ class EvidenceRunnerTests(unittest.TestCase):
                 self.assertEqual("audit_hardened" in h.env_seen, expect_hard_audit)
                 self.assertTrue(h.down_called)
                 self.assertEqual((repo / "reports" / "score.md").read_text(encoding="utf-8"), "previous-good")
+
+        # Verify shared app build happens once and both stacks receive identical APP_IMAGE with --no-build.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(hardened_running=False)
+            rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), h.deps(), base_env={})
+            self.assertEqual(rc, 0, msg)
+            app_builds = [c for c in h.calls if c[:2] == ["docker", "build"]]
+            self.assertEqual(len(app_builds), 1, "app image must be built once per run")
+            base_app_tag = h.env_seen["baseline_up"]["APP_IMAGE"]
+            hard_app_tag = h.env_seen["hardened_up"]["APP_IMAGE"]
+            self.assertEqual(base_app_tag, hard_app_tag)
+            for c in h.calls:
+                if c[:2] == ["docker", "compose"] and "build" in c:
+                    self.assertNotIn("app", c[c.index("build") + 1 :], f"compose must not rebuild app: {c}")
+                if c[:2] == ["docker", "compose"] and "up" in c:
+                    self.assertIn("--no-build", c, f"compose up must use --no-build: {c}")
 
     def test_r10_blocks_timeout_evidence_before_hardened_audit(self) -> None:
         timeout_before = _report_json(

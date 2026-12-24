@@ -167,6 +167,8 @@ class BaselineComposeIsolationTests(unittest.TestCase):
             services["app"]["build"]["context"],
             "./app",
         )
+        self.assertEqual(services["app"]["image"], "${APP_IMAGE:-aegis-baseline-app}")
+        self.assertEqual(hardened_services["app"]["image"], "${APP_IMAGE:-aegis-app}")
         self.assertEqual(services["edge-baseline"]["depends_on"]["app"]["condition"], "service_healthy")
         self.assertIn("BASELINE", services["edge-baseline"]["healthcheck"]["test"])
         self.assertIn("http://127.0.0.1:8080/api/health", services["edge-baseline"]["healthcheck"]["test"])

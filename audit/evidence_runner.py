@@ -625,14 +625,20 @@ def run_workflow(
         git_sha = _git_sha(active_deps, cfg.repo_root, env)
 
         sanitized_base = {
-            k: v for k, v in env.items() if k not in ("API_TOKEN", "BASELINE_API_TOKEN", "COMPOSE_PROJECT_NAME", "COMPOSE_FILE")
+            k: v for k, v in env.items()
+            if k not in ("API_TOKEN", "BASELINE_API_TOKEN", "COMPOSE_PROJECT_NAME", "COMPOSE_FILE", "APP_IMAGE")
         }
         baseline_env = dict(sanitized_base)
         baseline_env["BASELINE_API_TOKEN"] = baseline_token
         baseline_audit_env = dict(sanitized_base)
         baseline_audit_env["API_TOKEN"] = baseline_token
-        hardened_env = dict(sanitized_base)
-        hardened_env["API_TOKEN"] = hardened_token
+        restore_env = dict(sanitized_base)
+        restore_env["API_TOKEN"] = hardened_token
+        hardened_env = dict(restore_env)
+        shared_app_tag = f"aegis-app-run:{run_id.lower()}"
+        built_app_image = ""
+        shared_app_built = False
+        shared_app_in_use = False
 
         hardened_compose = cfg.repo_root / "compose.yaml"
         baseline_compose = cfg.repo_root / "compose.baseline.yaml"
@@ -643,6 +649,34 @@ def run_workflow(
         after_md = stage_dir / "after.md"
         score_md = stage_dir / "score.md"
         receipt_path = stage_dir / "run.json"
+
+        # R9: build the shared app image once per run so both stacks run identical bytes/ID.
+        build_app = active_deps.run_cmd(
+            ["docker", "build", "-t", shared_app_tag, str(cfg.repo_root / "app")],
+            sanitized_base,
+            cfg.command_timeout_seconds,
+        )
+        if build_app.error is not None or build_app.returncode != 0:
+            return fail(2, f"shared app image build failed ({build_app.error or f'exit {build_app.returncode}'})")
+        shared_app_built = True
+        try:
+            img_insp = active_deps.run_cmd(
+                ["docker", "image", "inspect", "--format", "{{.Id}}", shared_app_tag],
+                sanitized_base,
+                15.0,
+            )
+            built_app_image = (
+                img_insp.stdout.strip()
+                if (img_insp.error is None and img_insp.returncode == 0)
+                else ""
+            )
+            if not built_app_image:
+                return fail(2, "shared app image ID is missing after build")
+            baseline_env["APP_IMAGE"] = shared_app_tag
+            hardened_env["APP_IMAGE"] = shared_app_tag
+        except BaseException:
+            active_deps.run_cmd(["docker", "image", "rm", shared_app_tag], sanitized_base, 15.0)
+            raise
 
         # --- Lifecycle section with unified cleanup and hardened restore ---
         hardened_stopped = False
@@ -723,15 +757,15 @@ def run_workflow(
             ):
                 return
             rest = active_deps.run_cmd(
-                ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "up", "-d"],
-                hardened_env,
+                ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "up", "-d", "--no-build"],
+                restore_env,
                 cfg.command_timeout_seconds,
             )
             if rest.error is not None or rest.returncode != 0:
                 restore_error = f"hardened restore failed ({rest.error or f'exit {rest.returncode}'})"
                 return
             rest_ok, rest_reason, _ = _wait_hardened_ready(
-                cfg, active_deps, hardened_env, http_port, ssh_port
+                cfg, active_deps, restore_env, http_port, ssh_port
             )
             if not rest_ok:
                 restore_error = f"hardened restore failed ({rest_reason})"
@@ -761,11 +795,19 @@ def run_workflow(
 
             # --- Baseline phase ---
             baseline_started = True
-            up_res = active_deps.run_cmd(
-                ["docker", "compose", "-p", BASELINE_PROJECT, "-f", str(baseline_compose), "up", "-d", "--build"],
+            build_base = active_deps.run_cmd(
+                ["docker", "compose", "-p", BASELINE_PROJECT, "-f", str(baseline_compose), "build", "edge-baseline"],
                 baseline_env,
                 cfg.command_timeout_seconds,
             )
+            if build_base.error is not None or build_base.returncode != 0:
+                up_res = build_base
+            else:
+                up_res = active_deps.run_cmd(
+                    ["docker", "compose", "-p", BASELINE_PROJECT, "-f", str(baseline_compose), "up", "-d", "--no-build"],
+                    baseline_env,
+                    cfg.command_timeout_seconds,
+                )
             if up_res.error is not None or up_res.returncode != 0:
                 baseline_error = f"baseline compose up failed ({up_res.error or f'exit {up_res.returncode}'})"
             else:
@@ -787,6 +829,10 @@ def run_workflow(
                         baseline_app_image = str(b_services["app"].get("image", "")).strip()
                         if not baseline_app_image:
                             baseline_error = "baseline app image ID is missing"
+                        elif baseline_app_image != built_app_image:
+                            baseline_error = (
+                                f"baseline app image ({baseline_app_image}) differs from shared build ({built_app_image})"
+                            )
                         else:
                             served_leaf, leaf_err = active_deps.leaf_fingerprint("127.0.0.1", FIXED_HTTPS_PORT, 5.0)
                             if leaf_err is not None or served_leaf != expected_leaf_sha:
@@ -875,11 +921,19 @@ def run_workflow(
                 parts = [p for p in (baseline_error, restore_error) if p]
                 return fail(baseline_exit_code, "; ".join(parts))
 
-            up_hard = active_deps.run_cmd(
-                ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "up", "-d", "--build"],
+            build_hard = active_deps.run_cmd(
+                ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "build", "edge", "bastion"],
                 hardened_env,
                 cfg.command_timeout_seconds,
             )
+            if build_hard.error is not None or build_hard.returncode != 0:
+                up_hard = build_hard
+            else:
+                up_hard = active_deps.run_cmd(
+                    ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "up", "-d", "--no-build"],
+                    hardened_env,
+                    cfg.command_timeout_seconds,
+                )
             if up_hard.error is not None or up_hard.returncode != 0:
                 _ensure_hardened_restored()
                 parts = [f"hardened compose up failed ({up_hard.error or f'exit {up_hard.returncode}'})"]
@@ -887,6 +941,7 @@ def run_workflow(
                     parts.append(restore_error)
                 return fail(2, "; ".join(parts))
             hardened_restored_or_up = True
+            shared_app_in_use = True
 
             hard_ok, hard_reason, hard_services = _wait_hardened_ready(
                 cfg, active_deps, hardened_env, http_port, ssh_port
@@ -988,6 +1043,11 @@ def run_workflow(
                     interrupted_error = f"interrupted during cleanup ({type(exc).__name__})"
             if not baseline_started or cleanup_state == "verified_clean":
                 _ensure_hardened_restored()
+            if shared_app_built and not shared_app_in_use:
+                try:
+                    active_deps.run_cmd(["docker", "image", "rm", shared_app_tag], sanitized_base, 15.0)
+                except BaseException:
+                    pass
 
         parts = [interrupted_error or "runner aborted"]
         if baseline_started and cleanup_state != "verified_clean":
