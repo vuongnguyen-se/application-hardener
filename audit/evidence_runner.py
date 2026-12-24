@@ -539,7 +539,16 @@ def _retire_app_tags(
     def save() -> None:
         _atomic_write_bytes(ledger, json.dumps(owned, sort_keys=True).encode("utf-8"))
 
-    # Persist first so a daemon outage or failed removal can be retried later.
+    def relinquish(tag: str) -> None:
+        del owned[tag]
+        try:
+            save()
+        except KeyboardInterrupt:
+            # The interrupt may have landed on either side of os.replace.
+            save()
+            raise
+
+    # Keep unprocessed candidates eligible if a later Docker call fails.
     save()
     candidates = set(owned if sweep_previous else created)
     if active is not None:
@@ -557,23 +566,36 @@ def _retire_app_tags(
         raise ValueError("unknown image reference")
     for tag in sorted(candidates):
         expected = owned[tag]
-        check = deps.run_cmd(["docker", "image", "ls", "--no-trunc", "-q", tag], env, 15.0)
+        lookup = ["docker", "image", "ls", "--no-trunc", "-q", tag]
+        check = deps.run_cmd(lookup, env, 15.0)
         if check.error or check.returncode:
             raise RuntimeError("cannot verify image tag")
         actual = check.stdout.strip()
         if actual != expected:
             # Missing or reassigned tags are no longer ours, even on a later run.
-            del owned[tag]
+            relinquish(tag)
             continue
         aliases = {tag, "docker.io/" + tag, "docker.io/library/" + tag, "library/" + tag}
         if used.intersection(aliases | {expected, expected[7:], expected[7:19]}):
             continue
+        # A lost reply can mean Docker already removed the alias. Never leave
+        # stale authority on disk while a destructive command is in flight.
+        relinquish(tag)
         result = deps.run_cmd(["docker", "image", "rm", "--no-prune", tag], env, 15.0)
         if not result.error and result.returncode == 0:
-            del owned[tag]
-        else:
-            print(f"WARNING: image tag removal deferred ({tag})", file=sys.stderr)
-    save()
+            continue
+        # Exit 1 alone can also mean a lost connection after removal.
+        conflict = result.stderr.strip().lower().startswith("error response from daemon: conflict:")
+        if not result.error and result.returncode == 1 and not result.stdout.strip() and conflict:
+            # Retry only after an explicit rejection with no partial removal
+            # output and a fresh confirmation of the original binding.
+            current = deps.run_cmd(lookup, env, 15.0)
+            if not current.error and current.returncode == 0 and current.stdout.strip() == expected:
+                owned[tag] = expected
+                save()
+                print(f"WARNING: image tag removal deferred ({tag})", file=sys.stderr)
+                continue
+        print(f"WARNING: image tag removal unconfirmed, ownership dropped ({tag})", file=sys.stderr)
 
 
 def run_workflow(

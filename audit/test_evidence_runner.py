@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -181,7 +182,7 @@ class _FakeHarness:
             return bh.ExecResult(0, self.tags[args[-1]], "") if args[-1] in self.tags else bh.ExecResult(1, "", "")
         if args[:3] == ["docker", "image", "rm"]:
             if self.retire_error:
-                return bh.ExecResult(1, "", "busy")
+                return bh.ExecResult(1, "", "Error response from daemon: conflict: image in use")
             del self.tags[args[-1]]
             return bh.ExecResult(0, "", "")
         if args[:2] == ["docker", "compose"] and "build" in args:
@@ -331,6 +332,123 @@ class EvidenceRunnerTests(unittest.TestCase):
 
         deps.run_cmd = run
         return er.run_workflow(mode, er.RunnerConfig(repo_root=repo), deps, base_env={})
+
+    def test_r22_restart_after_interrupted_sweep(self):
+        a, b, c = [f"aegis-app-run:20261224t000000z-{n:08x}" for n in range(3)]
+        image = "sha256:original"
+        for state in ("missing", "reassigned", "removed"):
+            for fault in ("timeout", "interrupt"):
+                with self.subTest(state=state, fault=fault):
+                    scope = f"{state}-{fault}"
+                    h = _FakeHarness()
+                    h.tags = {a: image, b: image, c: image}
+                    er._retire_app_tags(h.deps(), {}, scope, {a: image}, a, True)
+                    if state == "missing":
+                        del h.tags[a]
+                    elif state == "reassigned":
+                        h.tags[a] = "sha256:other"
+
+                    def fail_at_b(args, env, timeout):
+                        if args[:3] == ["docker", "image", "ls"] and args[-1] == b:
+                            if fault == "interrupt":
+                                raise KeyboardInterrupt()
+                            return bh.ExecResult(124, "", "", error="timeout")
+                        return h.run_cmd(args, env, timeout)
+
+                    deps = h.deps()
+                    deps.run_cmd = fail_at_b
+                    with self.assertRaises(KeyboardInterrupt if fault == "interrupt" else RuntimeError):
+                        er._retire_app_tags(deps, {}, scope, {b: image}, None, True)
+                    self.assertEqual(a in h.tags, state == "reassigned")
+                    # A different owner recreates A with the very same ID.
+                    h.tags[a] = image
+                    child = subprocess.run(
+                        [sys.executable, "-B", "-c", """
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+from test_evidence_runner import _FakeHarness, er
+home, scope, active, tags = sys.argv[1:]
+h = _FakeHarness()
+h.tags = json.loads(tags)
+with patch.object(Path, "home", return_value=Path(home)):
+    before = json.loads((Path.home() / ".aegis" / "image-tags" / (scope + ".json")).read_bytes())
+    er._retire_app_tags(h.deps(), {}, scope, {active: h.tags[active]}, active, True)
+    print(json.dumps([before, h.tags, [cmd[-1] for cmd in h.calls if cmd[1:3] == ["image", "rm"]]]))
+""", str(self.state_home), scope, c, json.dumps(h.tags)],
+                        cwd=AUDIT_DIR, capture_output=True, text=True, timeout=15, check=True,
+                    )
+                    before, remaining, removed = json.loads(child.stdout)
+                    self.assertEqual(before, {b: image})
+                    self.assertEqual(removed, [b])
+                    self.assertEqual(remaining, {a: image, c: image})
+
+    def test_r22_ledger_write_failure_blocks_removal(self):
+        tag = "aegis-app-run:20261224t000000z-12345678"
+        image = "sha256:original"
+        replace = er.os.replace
+        for case in ("before", "after", "io_error"):
+            with self.subTest(case=case):
+                h = _FakeHarness()
+                h.tags[tag] = image
+                ledger = self.state_home / ".aegis" / "image-tags" / (case + ".json")
+                injected = False
+
+                def interrupt_save(src, dst):
+                    nonlocal injected
+                    if not injected and dst == ledger and json.loads(Path(src).read_bytes()) == {}:
+                        injected = True
+                        if case == "io_error":
+                            raise OSError()
+                        if case == "after":
+                            replace(src, dst)
+                        raise KeyboardInterrupt()
+                    replace(src, dst)
+
+                with patch.object(er.os, "replace", interrupt_save):
+                    with self.assertRaises(OSError if case == "io_error" else KeyboardInterrupt):
+                        er._retire_app_tags(h.deps(), {}, case, h.tags.copy(), None, True)
+                self.assertTrue(injected)
+                self.assertFalse(any(cmd[1:3] == ["image", "rm"] for cmd in h.calls))
+                self.assertEqual(json.loads(ledger.read_bytes()), {tag: image} if case == "io_error" else {})
+
+    def test_r22_uncertain_remove_never_reclaims_tag(self):
+        tag = "aegis-app-run:20261224t000000z-12345678"
+        image = "sha256:original"
+        for case in ("timeout", "interrupt", "reassigned", "verify_timeout", "partial", "transport"):
+            with self.subTest(case=case):
+                h = _FakeHarness()
+                h.tags[tag] = image
+                ledger = self.state_home / ".aegis" / "image-tags" / (case + ".json")
+                attempted = False
+
+                def run(args, env, timeout):
+                    nonlocal attempted
+                    if args[1:3] == ["image", "rm"]:
+                        self.assertNotIn(tag, json.loads(ledger.read_bytes()))
+                        attempted = True
+                        if case == "interrupt":
+                            raise KeyboardInterrupt()
+                        if case == "timeout":
+                            return bh.ExecResult(124, "", "", error="timeout")
+                        if case == "reassigned":
+                            h.tags[tag] = "sha256:other"
+                        if case == "transport":
+                            return bh.ExecResult(1, "", "connection reset by peer")
+                        return bh.ExecResult(1, "Untagged" if case == "partial" else "",
+                                             "Error response from daemon: conflict: image in use")
+                    if attempted and case == "verify_timeout":
+                        return bh.ExecResult(124, "", "", error="timeout")
+                    return h.run_cmd(args, env, timeout)
+
+                deps = h.deps()
+                deps.run_cmd = run
+                try:
+                    er._retire_app_tags(deps, {}, case, {tag: image}, None, True)
+                except KeyboardInterrupt:
+                    self.assertEqual(case, "interrupt")
+                self.assertTrue(attempted)
+                self.assertEqual(json.loads(ledger.read_bytes()), {})
 
     def test_r21_three_rounds(self):
         for ids in (("a", "a", "a"), ("a", "b", "b")):

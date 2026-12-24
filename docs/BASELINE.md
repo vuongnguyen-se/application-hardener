@@ -232,7 +232,13 @@ retain image IDs for comparison and do not pin Docker images.
 - All projects' running and stopped container image references are checked.
   Only an exact recorded tag still resolving to the recorded ID is eligible.
   Removal uses the tag with `docker image rm --no-prune`. It never forces
-  removal or deletes by image ID. Missing or reassigned tags lose ownership.
+  removal or deletes by image ID. The runner atomically drops each missing
+  or reassigned tag from the ledger immediately, and each removal candidate
+  before invoking Docker. A later timeout or interrupt cannot revive a prior
+  entry. Recreating the same name and ID does not restore ownership.
+- Only an explicit daemon conflict with no partial output and a fresh match of the
+  original image ID qualifies for retry. An ambiguous removal, interrupted
+  command or failed recheck leaves the tag outside automatic collection.
 - Unknown tags, including pre-R21 tags, are never adopted by name. Missing or
   invalid records, interrupted builds without a matching ID and unavailable
   Docker checks can leave tags behind. Failed removals warn on stderr without
