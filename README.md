@@ -7,10 +7,10 @@ evidence, and an opt-in Loki/Promtail/Grafana observability profile.
 
 Repo: <https://github.com/vuongnguyen-se/application-hardener> - Compose project: `aegis`
 
-**Status: Phases 1-3 merged, Phase 4 in review** - hardened HTTPS edge (TLS 1.2/1.3, security
-headers, rate limits, read-only non-root container) in front of a hardened private API on an
-isolated network, plus a key-only SSH bastion with fail2ban. Audit, evidence and observability
-land in phases 5-7, CI/release in phase 8.
+**Status: Phases 1-5 merged** - hardened HTTPS edge (TLS 1.2/1.3, security headers, rate
+limits, read-only non-root container) in front of a hardened private API on an isolated
+network, a key-only SSH bastion with fail2ban, and a 34-check audit (`.\aegis.ps1 audit`).
+Baseline evidence lands in phase 6, docs and observability in phase 7, CI/release in phase 8.
 
 ## Quickstart (Windows)
 
