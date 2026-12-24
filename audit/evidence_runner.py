@@ -447,6 +447,8 @@ def _cleanup_baseline(
     cfg: RunnerConfig,
     deps: RunnerDeps,
     baseline_env: dict[str, str],
+    *,
+    progress: dict[str, bool] | None = None,
 ) -> tuple[bool, str | None]:
     compose_file = cfg.repo_root / "compose.baseline.yaml"
     down = deps.run_cmd(
@@ -455,7 +457,10 @@ def _cleanup_baseline(
         cfg.command_timeout_seconds,
     )
     errors: list[str] = []
-    if down.error is not None or down.returncode != 0:
+    down_ok = down.error is None and down.returncode == 0
+    if progress is not None:
+        progress["down_ok"] = down_ok
+    if not down_ok:
         errors.append(f"baseline compose down failed ({down.error or f'exit {down.returncode}'})")
 
     containers, networks, list_err = _list_project_resources(deps, baseline_env, BASELINE_PROJECT, 15.0)
@@ -648,21 +653,74 @@ def run_workflow(
         baseline_exit_code = 2
         baseline_leaf_sha = ""
         baseline_app_image = ""
-        cleanup_done = False
-        cleanup_ok = True
+        # Cleanup state machine (R16): not_started | in_progress | verified_clean | failed.
+        cleanup_state = "not_started"
+        cleanup_progress: dict[str, bool] = {"down_ok": False}
+        cleanup_interrupted = False
         cleanup_error: str | None = None
         restore_error: str | None = None
         interrupted_error: str | None = None
 
-        def _ensure_cleanup() -> None:
-            nonlocal cleanup_done, cleanup_ok, cleanup_error
-            if baseline_started and not cleanup_done:
-                cleanup_done = True
-                cleanup_ok, cleanup_error = _cleanup_baseline(cfg, active_deps, baseline_env)
+        def _recheck_baseline_clean() -> None:
+            nonlocal cleanup_state, cleanup_error
+            details: list[str] = []
+            if not cleanup_progress.get("down_ok"):
+                details.append("baseline compose down did not complete")
+            try:
+                containers, networks, list_err = _list_project_resources(
+                    active_deps, baseline_env, BASELINE_PROJECT, 15.0
+                )
+                if list_err is not None:
+                    details.append(f"recheck failed ({list_err})")
+                else:
+                    if containers:
+                        details.append(f"baseline container(s) still present: {','.join(containers)}")
+                    if networks:
+                        details.append(f"baseline network(s) still present: {','.join(networks)}")
+                closed, port_reason = _wait_ports_closed(
+                    active_deps, (BASELINE_APP_PORT,), cfg.port_release_timeout_seconds, cfg.poll_interval_seconds
+                )
+                if not closed:
+                    details.append(f"baseline port release check failed ({port_reason})")
+            except BaseException as exc:
+                details.append(f"recheck interrupted ({type(exc).__name__})")
+            if details:
+                cleanup_state = "failed"
+                cleanup_error = "; ".join(details)
+            else:
+                cleanup_state = "verified_clean"
+                cleanup_error = None
+
+        def _ensure_cleanup(*, after_interrupt: bool = False) -> None:
+            nonlocal cleanup_state, cleanup_error, cleanup_interrupted
+            if not baseline_started or cleanup_state == "verified_clean":
+                return
+            if after_interrupt and cleanup_interrupted:
+                _recheck_baseline_clean()
+                return
+            cleanup_state = "in_progress"
+            try:
+                ok, err = _cleanup_baseline(cfg, active_deps, baseline_env, progress=cleanup_progress)
+            except BaseException as exc:
+                cleanup_state = "failed"
+                cleanup_interrupted = True
+                cleanup_error = f"cleanup interrupted ({type(exc).__name__})"
+                raise
+            if ok:
+                cleanup_state = "verified_clean"
+                cleanup_error = None
+            else:
+                cleanup_state = "failed"
+                cleanup_error = err
 
         def _ensure_hardened_restored() -> None:
             nonlocal hardened_restored_or_up, restore_error
-            if not hardened_stopped or hardened_restored_or_up or not cleanup_ok or restore_error is not None:
+            if (
+                not hardened_stopped
+                or hardened_restored_or_up
+                or (baseline_started and cleanup_state != "verified_clean")
+                or restore_error is not None
+            ):
                 return
             rest = active_deps.run_cmd(
                 ["docker", "compose", "-p", HARDENED_PROJECT, "-f", str(hardened_compose), "up", "-d"],
@@ -767,7 +825,7 @@ def run_workflow(
                                         baseline_error = f"baseline report validation failed ({exc})"
 
             _ensure_cleanup()
-            if not cleanup_ok:
+            if cleanup_state != "verified_clean":
                 parts = [p for p in (baseline_error, f"CLEANUP FAILED: {cleanup_error} (see docs/BASELINE.md recovery)") if p]
                 return fail(2, "; ".join(parts))
 
@@ -917,12 +975,16 @@ def run_workflow(
         except Exception as exc:
             interrupted_error = f"runner error ({type(exc).__name__})"
         finally:
-            _ensure_cleanup()
-            if cleanup_ok:
+            try:
+                _ensure_cleanup(after_interrupt=True)
+            except BaseException as exc:
+                if interrupted_error is None:
+                    interrupted_error = f"interrupted during cleanup ({type(exc).__name__})"
+            if not baseline_started or cleanup_state == "verified_clean":
                 _ensure_hardened_restored()
 
         parts = [interrupted_error or "runner aborted"]
-        if not cleanup_ok:
+        if baseline_started and cleanup_state != "verified_clean":
             parts.append(f"CLEANUP FAILED: {cleanup_error} (see docs/BASELINE.md recovery)")
         elif restore_error is not None:
             parts.append(restore_error)

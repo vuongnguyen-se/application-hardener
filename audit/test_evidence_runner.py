@@ -726,6 +726,83 @@ class EvidenceRunnerTests(unittest.TestCase):
             )
             self.assertEqual(compare.main([str(ev_archive), "--out", str(Path(tmp) / "tampered.md")]), 2)
 
+    def test_r16_interrupt_during_cleanup_never_restores_over_unverified_baseline(self) -> None:
+        # 1. KeyboardInterrupt at baseline compose down (before down executes).
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(hardened_running=True)
+            orig_run = h.run_cmd
+
+            def interrupt_down(args: list[str], env: dict[str, str], timeout: float) -> bh.ExecResult:
+                if args[:2] == ["docker", "compose"] and "down" in args and er.BASELINE_PROJECT in args:
+                    raise KeyboardInterrupt()
+                return orig_run(args, env, timeout)
+
+            deps = h.deps()
+            deps.run_cmd = interrupt_down
+            rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), deps, base_env={})
+            self.assertEqual(rc, 130, msg)
+            self.assertTrue(h.baseline_up)
+            self.assertFalse(h.hardened_running, "must never start hardened while baseline is still up")
+            self.assertIn("CLEANUP FAILED", msg)
+            self.assertIn("docs/BASELINE.md", msg)
+
+        # 2. KeyboardInterrupt during post-down resource inspection (persistent failure keeps blocked).
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(hardened_running=True)
+            orig_run = h.run_cmd
+
+            def interrupt_ps_after_down(args: list[str], env: dict[str, str], timeout: float) -> bh.ExecResult:
+                if h.down_called and args[:3] == ["docker", "ps", "-a"] and er.BASELINE_PROJECT in " ".join(args):
+                    raise KeyboardInterrupt()
+                return orig_run(args, env, timeout)
+
+            deps = h.deps()
+            deps.run_cmd = interrupt_ps_after_down
+            rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), deps, base_env={})
+            self.assertEqual(rc, 130, msg)
+            self.assertFalse(h.hardened_running, "must not restore hardened when resource verification was interrupted")
+            self.assertIn("CLEANUP FAILED", msg)
+
+        # 3. Single interrupt during post-down inspection where recheck confirms clean restores safely.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(hardened_running=True)
+            orig_run = h.run_cmd
+            fired = {"ps": False}
+
+            def interrupt_ps_once(args: list[str], env: dict[str, str], timeout: float) -> bh.ExecResult:
+                if h.down_called and not fired["ps"] and args[:3] == ["docker", "ps", "-a"] and er.BASELINE_PROJECT in " ".join(args):
+                    fired["ps"] = True
+                    raise KeyboardInterrupt()
+                return orig_run(args, env, timeout)
+
+            deps = h.deps()
+            deps.run_cmd = interrupt_ps_once
+            rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), deps, base_env={})
+            self.assertEqual(rc, 130, msg)
+            self.assertTrue(h.hardened_running, "recheck verified clean so hardened may restore")
+            self.assertNotIn("CLEANUP FAILED", msg)
+
+        # 4. KeyboardInterrupt during port 3001 release wait blocks restore.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(hardened_running=True, baseline_leftover_after_down=True)
+            deps = h.deps()
+            orig_probe = deps.tcp_probe
+
+            def interrupt_port_probe(host: str, port: int, timeout: float) -> tuple[bool, str]:
+                if h.down_called and port == er.BASELINE_APP_PORT:
+                    raise KeyboardInterrupt()
+                return orig_probe(host, port, timeout)
+
+            deps.tcp_probe = interrupt_port_probe
+            rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), deps, base_env={})
+            self.assertEqual(rc, 130, msg)
+            self.assertFalse(h.hardened_running, "must not restore hardened when port release check was interrupted")
+            self.assertIn("CLEANUP FAILED", msg)
+
 
 if __name__ == "__main__":
     unittest.main()
