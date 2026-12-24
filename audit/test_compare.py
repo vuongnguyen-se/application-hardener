@@ -20,6 +20,17 @@ import aegis_audit as p5  # noqa: E402
 import compare  # noqa: E402
 
 
+MANDATORY_EVIDENCE = {
+    "NET-02": "app port 3001 is reachable on localhost (synthetic baseline)",
+    "TLS-01": "server accepted deprecated TLSv1.0 (TLSv1 ECDHE-ECDSA-AES256-SHA)",
+    "TLS-02": "server accepted deprecated TLSv1.1 (TLSv1.1 ECDHE-ECDSA-AES256-SHA)",
+    "HDR-01": "1/1 responses failed: /api/health (200): missing Strict-Transport-Security",
+    "HDR-08": "1/1 responses failed: /api/health (200): Server exposes version: nginx/1.27.5",
+    "HTTP-01": "expected 308 redirect on plain HTTP, got 404",
+    "HTTP-04": "expected 405 for disallowed methods; got TRACE /api/health=200",
+}
+
+
 def _make_report(
     mode: str,
     lost: int = 38,
@@ -27,6 +38,7 @@ def _make_report(
     *,
     generated_at: str = "2026-12-23T00:00:00Z",
     evidence: str = "synthetic | FAKE_TOKEN",
+    evidence_overrides: dict[str, str] | None = None,
 ) -> dict[str, object]:
     # Seven mandatory fails cost 23 (NET-02=5 + 6*3=18).
     # Add NET-01(5)+TLS-03(5)+HDR-03(2)+HDR-04(2) = +14 (total 37 -> score 61, delta 39).
@@ -35,9 +47,14 @@ def _make_report(
     if lost == 38:
         failed.add("HDR-06")
     overrides = changes or {}
+    ev_overrides = evidence_overrides or {}
     rows = []
     for check_id, chk in compare.CATALOG.items():
         default_status = "fail" if mode == "baseline" and check_id in failed else "pass"
+        row_ev = ev_overrides.get(
+            check_id,
+            MANDATORY_EVIDENCE[check_id] if (mode == "baseline" and check_id in MANDATORY_EVIDENCE) else evidence,
+        )
         rows.append(
             p5.CheckResult(
                 check_id,
@@ -45,7 +62,7 @@ def _make_report(
                 chk.category,
                 chk.severity,
                 overrides.get(check_id, default_status),
-                evidence,
+                row_ev,
             )
         )
     return p5.build_report(p5.AuditConfig(mode=mode), rows, generated_at)
@@ -143,6 +160,26 @@ class CompareTests(unittest.TestCase):
                     bad_before = _make_report("baseline", changes={req_id: bad_status})
                     with self.assertRaisesRegex(compare.InvalidPair, "required failures"):
                         compare.compare_reports(bad_before, self.after)
+
+    def test_r10_rejects_infra_or_timeout_evidence_for_each_mandatory_id(self) -> None:
+        bad_evidences = (
+            "connection timeout",
+            "plain HTTP probe failed: TimeoutError",
+            "cannot confirm: TLS 1.2/1.3 endpoint unreachable",
+            "check error: RuntimeError",
+            "expected 405 for disallowed methods; got TRACE /api/health:TimeoutError",
+            "docker unavailable",
+        )
+        for req_id in sorted(compare.REQUIRED_BASELINE_FAIL_IDS):
+            for bad_ev in bad_evidences:
+                with self.subTest(id=req_id, evidence=bad_ev):
+                    bad_before = _make_report("baseline", evidence_overrides={req_id: bad_ev})
+                    with self.assertRaisesRegex(compare.InvalidPair, "non-conclusive baseline evidence"):
+                        compare.compare_reports(bad_before, self.after)
+
+        # Positive control: all 7 realistic protocol failures pass validation.
+        _, delta = compare.compare_reports(_make_report("baseline"), self.after)
+        self.assertEqual(delta, 40)
 
     def test_rejects_hardened_critical_skip_high_skip_high_fail_and_all_skip(self) -> None:
         for bad_changes in (

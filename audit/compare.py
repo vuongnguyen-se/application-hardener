@@ -24,6 +24,33 @@ import aegis_audit as p5  # noqa: E402
 REQUIRED_BASELINE_FAIL_IDS = frozenset(
     {"HDR-01", "TLS-01", "TLS-02", "NET-02", "HTTP-01", "HTTP-04", "HDR-08"}
 )
+INFRA_ERROR_MARKERS = (
+    "timeout",
+    "timed out",
+    "unreachable",
+    "cannot confirm",
+    "plain http probe failed",
+    "https probe error",
+    "connection_reset",
+    "response_error",
+    "check error:",
+    "docker unavailable",
+    "inconclusive",
+    "os_error",
+)
+MANDATORY_BASELINE_EVIDENCE_PATTERNS: dict[str, re.Pattern[str]] = {
+    "NET-02": re.compile(r"^app port 3001 is reachable on (?:localhost|127\.0\.0\.1|::1)\b"),
+    "TLS-01": re.compile(r"^server accepted deprecated TLSv1\.0 \(TLSv1\b"),
+    "TLS-02": re.compile(r"^server accepted deprecated TLSv1\.1 \(TLSv1\.1\b"),
+    "HDR-01": re.compile(
+        r"^\d+/\d+ responses failed:.*(?:missing Strict-Transport-Security|HSTS max-age=|duplicate Strict-Transport-Security|invalid HSTS directive)"
+    ),
+    "HDR-08": re.compile(r"^\d+/\d+ responses failed:.*Server exposes version:\s*\S+"),
+    "HTTP-01": re.compile(
+        r"^(?:expected 308 redirect on plain HTTP, got \d{3}\b|308 redirect (?:port mismatch|did not preserve)|redirect Location is not https://)"
+    ),
+    "HTTP-04": re.compile(r"^expected 405 for disallowed methods; got (?:TRACE|PUT|DELETE) /\S+=\d{3}\b"),
+}
 MIN_SCORE_DELTA = 40
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 CATALOG = {chk.id: chk for chk in p5.build_default_registry().ordered()}
@@ -56,6 +83,19 @@ def load_json_strict(raw: bytes) -> object:
         raise
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         raise InvalidPair("invalid JSON") from exc
+
+
+def validate_mandatory_baseline_evidence(index: dict[str, p5.CheckResult]) -> None:
+    """Reject infrastructure/timeout/client errors masquerading as real baseline failures (R10)."""
+    for check_id in sorted(REQUIRED_BASELINE_FAIL_IDS):
+        result = index[check_id]
+        _require(result.status == "fail", "required failures")
+        evidence = result.evidence.strip()
+        lower = evidence.lower()
+        for marker in INFRA_ERROR_MARKERS:
+            _require(marker not in lower, f"non-conclusive baseline evidence ({check_id})")
+        pattern = MANDATORY_BASELINE_EVIDENCE_PATTERNS[check_id]
+        _require(bool(pattern.search(evidence)), f"non-conclusive baseline evidence ({check_id})")
 
 
 def validate_report(report: object, mode: str) -> dict[str, p5.CheckResult]:
@@ -126,10 +166,7 @@ def validate_report(report: object, mode: str) -> dict[str, p5.CheckResult]:
 
     if mode == "baseline":
         _require(actual_summary["verdict"] == "FAIL", "baseline verdict")
-        _require(
-            all(index[k].status == "fail" for k in REQUIRED_BASELINE_FAIL_IDS),
-            "required failures",
-        )
+        validate_mandatory_baseline_evidence(index)
     else:
         _require(actual_summary["verdict"] == "PASS", "hardened verdict")
         _require(

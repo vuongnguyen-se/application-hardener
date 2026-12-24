@@ -30,15 +30,38 @@ FAKE_CERT_PEM = (
 FAKE_LEAF_SHA = __import__("hashlib").sha256(FAKE_CERT_DER).hexdigest()
 
 
-def _report_json(mode: str, *, lost: int = 38, changes: dict[str, str] | None = None, ts: str = "2026-12-23T00:00:00Z") -> str:
+MANDATORY_EVIDENCE = {
+    "NET-02": "app port 3001 is reachable on localhost (synthetic baseline)",
+    "TLS-01": "server accepted deprecated TLSv1.0 (TLSv1 ECDHE-ECDSA-AES256-SHA)",
+    "TLS-02": "server accepted deprecated TLSv1.1 (TLSv1.1 ECDHE-ECDSA-AES256-SHA)",
+    "HDR-01": "1/1 responses failed: /api/health (200): missing Strict-Transport-Security",
+    "HDR-08": "1/1 responses failed: /api/health (200): Server exposes version: nginx/1.27.5",
+    "HTTP-01": "expected 308 redirect on plain HTTP, got 404",
+    "HTTP-04": "expected 405 for disallowed methods; got TRACE /api/health=200",
+}
+
+
+def _report_json(
+    mode: str,
+    *,
+    lost: int = 38,
+    changes: dict[str, str] | None = None,
+    evidence_overrides: dict[str, str] | None = None,
+    ts: str = "2026-12-23T00:00:00Z",
+) -> str:
     failed = set(compare.REQUIRED_BASELINE_FAIL_IDS) | {"NET-01", "TLS-03", "HDR-03", "HDR-04"}
     if lost == 38:
         failed.add("HDR-06")
     overrides = changes or {}
+    ev_overrides = evidence_overrides or {}
     rows = []
     for cid, chk in compare.CATALOG.items():
         st = "fail" if mode == "baseline" and cid in failed else "pass"
-        rows.append(p5.CheckResult(cid, chk.title, chk.category, chk.severity, overrides.get(cid, st), "synthetic"))
+        ev = ev_overrides.get(
+            cid,
+            MANDATORY_EVIDENCE[cid] if (mode == "baseline" and cid in MANDATORY_EVIDENCE) else "synthetic",
+        )
+        rows.append(p5.CheckResult(cid, chk.title, chk.category, chk.severity, overrides.get(cid, st), ev))
     return json.dumps(p5.build_report(p5.AuditConfig(mode=mode), rows, ts), indent=2) + "\n"
 
 
@@ -489,6 +512,21 @@ class EvidenceRunnerTests(unittest.TestCase):
                 self.assertEqual("audit_hardened" in h.env_seen, expect_hard_audit)
                 self.assertTrue(h.down_called)
                 self.assertEqual((repo / "reports" / "score.md").read_text(encoding="utf-8"), "previous-good")
+
+    def test_r10_blocks_timeout_evidence_before_hardened_audit(self) -> None:
+        timeout_before = _report_json(
+            "baseline",
+            evidence_overrides={cid: "connection timeout" for cid in compare.REQUIRED_BASELINE_FAIL_IDS},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp))
+            h = _FakeHarness(hardened_running=True, baseline_audit_json=timeout_before)
+            rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), h.deps(), base_env={})
+            self.assertEqual(rc, 1)
+            self.assertIn("non-conclusive baseline evidence", msg)
+            self.assertNotIn("audit_hardened", h.env_seen)
+            self.assertTrue(h.hardened_running, "hardened must be restored after rejected baseline")
+            self.assertEqual((repo / "reports" / "score.md").read_text(encoding="utf-8"), "previous-good")
 
 
 if __name__ == "__main__":
