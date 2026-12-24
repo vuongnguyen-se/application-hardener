@@ -633,48 +633,51 @@ def run_workflow(
                     if b_err is not None or "app" not in b_services:
                         baseline_error = f"unable to inspect baseline app identity ({b_err or 'missing app'})"
                     else:
-                        baseline_app_image = str(b_services["app"].get("image", ""))
-                        served_leaf, leaf_err = active_deps.leaf_fingerprint("127.0.0.1", FIXED_HTTPS_PORT, 5.0)
-                        if leaf_err is not None or served_leaf != expected_leaf_sha:
-                            baseline_error = f"baseline leaf certificate mismatch ({leaf_err or 'fingerprint differs from pki/out/edge.crt'})"
+                        baseline_app_image = str(b_services["app"].get("image", "")).strip()
+                        if not baseline_app_image:
+                            baseline_error = "baseline app image ID is missing"
                         else:
-                            baseline_leaf_sha = served_leaf
-                            audit_res = active_deps.run_cmd(
-                                [
-                                    cfg.python_exe,
-                                    str(audit_script),
-                                    "--mode",
-                                    "baseline",
-                                    "--insecure",
-                                    "--ca",
-                                    str(pki_dir / "ca.crt"),
-                                    "--out",
-                                    str(before_json),
-                                    "--md",
-                                    str(before_md),
-                                ],
-                                baseline_audit_env,
-                                cfg.audit_timeout_seconds,
-                            )
-                            if audit_res.error is not None:
-                                baseline_error = f"baseline audit failed ({audit_res.error})"
-                            elif audit_res.returncode == 2:
-                                baseline_error = "baseline audit exited 2 (configuration or runtime error)"
-                            elif audit_res.returncode == 0:
-                                baseline_exit_code = 1
-                                baseline_error = "baseline audit unexpectedly returned PASS (exit 0)"
-                            elif audit_res.returncode != 1:
-                                baseline_error = f"baseline audit returned unexpected exit {audit_res.returncode}"
-                            elif not before_json.is_file() or not before_md.is_file():
-                                baseline_error = "baseline audit did not write both before.json and before.md"
+                            served_leaf, leaf_err = active_deps.leaf_fingerprint("127.0.0.1", FIXED_HTTPS_PORT, 5.0)
+                            if leaf_err is not None or served_leaf != expected_leaf_sha:
+                                baseline_error = f"baseline leaf certificate mismatch ({leaf_err or 'fingerprint differs from pki/out/edge.crt'})"
                             else:
-                                try:
-                                    parsed_before = compare.load_json_strict(before_json.read_bytes())
-                                    compare.validate_report(parsed_before, "baseline")
-                                    baseline_ok = True
-                                except (OSError, compare.InvalidPair) as exc:
+                                baseline_leaf_sha = served_leaf
+                                audit_res = active_deps.run_cmd(
+                                    [
+                                        cfg.python_exe,
+                                        str(audit_script),
+                                        "--mode",
+                                        "baseline",
+                                        "--insecure",
+                                        "--ca",
+                                        str(pki_dir / "ca.crt"),
+                                        "--out",
+                                        str(before_json),
+                                        "--md",
+                                        str(before_md),
+                                    ],
+                                    baseline_audit_env,
+                                    cfg.audit_timeout_seconds,
+                                )
+                                if audit_res.error is not None:
+                                    baseline_error = f"baseline audit failed ({audit_res.error})"
+                                elif audit_res.returncode == 2:
+                                    baseline_error = "baseline audit exited 2 (configuration or runtime error)"
+                                elif audit_res.returncode == 0:
                                     baseline_exit_code = 1
-                                    baseline_error = f"baseline report validation failed ({exc})"
+                                    baseline_error = "baseline audit unexpectedly returned PASS (exit 0)"
+                                elif audit_res.returncode != 1:
+                                    baseline_error = f"baseline audit returned unexpected exit {audit_res.returncode}"
+                                elif not before_json.is_file() or not before_md.is_file():
+                                    baseline_error = "baseline audit did not write both before.json and before.md"
+                                else:
+                                    try:
+                                        parsed_before = compare.load_json_strict(before_json.read_bytes())
+                                        compare.validate_report(parsed_before, "baseline")
+                                        baseline_ok = True
+                                    except (OSError, compare.InvalidPair) as exc:
+                                        baseline_exit_code = 1
+                                        baseline_error = f"baseline report validation failed ({exc})"
 
             _ensure_cleanup()
             if not cleanup_ok:
@@ -727,7 +730,14 @@ def run_workflow(
             if leaf_err is not None or hardened_leaf != baseline_leaf_sha:
                 return fail(2, f"hardened leaf certificate mismatch ({leaf_err or 'differs from baseline leaf'})")
 
-            hardened_app_image = str(hard_services.get("app", {}).get("image", ""))
+            hardened_app_image = str(hard_services.get("app", {}).get("image", "")).strip()
+            if not hardened_app_image:
+                return fail(2, "hardened app image ID is missing")
+            if hardened_app_image != baseline_app_image:
+                return fail(
+                    2,
+                    f"app image mismatch between baseline ({baseline_app_image}) and hardened ({hardened_app_image})",
+                )
             audit_hard = active_deps.run_cmd(
                 [
                     cfg.python_exe,

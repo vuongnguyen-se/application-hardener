@@ -456,6 +456,40 @@ class EvidenceRunnerTests(unittest.TestCase):
             self.assertIn("hardened restore failed", msg)
             self.assertEqual((repo / "reports" / "before.json").read_text(encoding="utf-8"), "previous-good")
 
+    def test_r9_rejects_mismatched_or_empty_app_image_ids(self) -> None:
+        cases = [
+            ("different_hardened_image", "sha256:app-same", "sha256:different", "app image mismatch", False, True),
+            ("empty_baseline_image", "", "sha256:app-same", "baseline app image ID is missing", False, False),
+            ("empty_hardened_image", "sha256:app-same", "", "hardened app image ID is missing", False, True),
+        ]
+        for label, base_img, hard_img, expected_msg, expect_hard_audit, expect_base_audit in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                repo = _make_repo(Path(tmp))
+                h = _FakeHarness(hardened_running=True)
+                orig_run = h.run_cmd
+
+                def patched_run(args: list[str], env: dict[str, str], timeout: float, bi: str = base_img, hi: str = hard_img) -> bh.ExecResult:
+                    res = orig_run(args, env, timeout)
+                    if args[:2] == ["docker", "inspect"] and res.returncode == 0:
+                        items = json.loads(res.stdout)
+                        for obj in items:
+                            if obj["Config"]["Labels"]["com.docker.compose.project"] == er.BASELINE_PROJECT:
+                                obj["Image"] = bi
+                            elif obj["Config"]["Labels"]["com.docker.compose.project"] == er.HARDENED_PROJECT:
+                                obj["Image"] = hi
+                        return bh.ExecResult(0, json.dumps(items), "")
+                    return res
+
+                deps = h.deps()
+                deps.run_cmd = patched_run
+                rc, msg = er.run_workflow("evidence", er.RunnerConfig(repo_root=repo), deps, base_env={})
+                self.assertEqual(rc, 2, f"{label}: {msg}")
+                self.assertIn(expected_msg, msg)
+                self.assertEqual("audit_baseline" in h.env_seen, expect_base_audit)
+                self.assertEqual("audit_hardened" in h.env_seen, expect_hard_audit)
+                self.assertTrue(h.down_called)
+                self.assertEqual((repo / "reports" / "score.md").read_text(encoding="utf-8"), "previous-good")
+
 
 if __name__ == "__main__":
     unittest.main()
