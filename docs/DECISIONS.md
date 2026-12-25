@@ -36,10 +36,16 @@ To change a decision, add a new entry that supersedes the old one; do not rewrit
 ## 1. Unprivileged Nginx image
 
 - **Context:** the stock `nginx` image starts as root to bind ports 80/443.
-- **Decision:** use `nginxinc/nginx-unprivileged` (UID 101) on ports 8080/8443, with a
-  read-only root filesystem, `cap_drop: ALL`, `no-new-privileges`, and memory/PID limits.
+- **Decision:** run the official `nginx` alpine-slim image as its `nginx` user (UID 101, set by
+  `USER 101` in `edge/Dockerfile`) on ports 8080/8443, with the pid file and temp paths in
+  `/tmp`, a read-only root filesystem, `cap_drop: ALL`, `no-new-privileges`, and memory/PID
+  limits.
 - **Consequences:** an Nginx exploit lands as an unprivileged user with no capabilities. Ports
   are 8080/8443 instead of 80/443 (fine for a lab; a real host maps 443 in front).
+- **Changed (25 Dec 2026):** the edge first used `nginxinc/nginx-unprivileged`, which does the
+  same thing in a separate image. That image was still on nginx 1.30.6 five weeks after the
+  official image shipped the HTTP/2 security fixes in 1.30.7, so the edge now builds on the
+  official image and sets the user itself.
 
 ## 2. Local CA instead of Let's Encrypt
 

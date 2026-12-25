@@ -25,7 +25,7 @@ services:
     networks:
       - edge-net
       - app-net
-    # Runs as UID 101 (image default). Root filesystem is read-only; only the
+    # Runs as UID 101 (USER in edge/Dockerfile). Root filesystem is read-only; only the
     # tmpfs mounts and the edge-logs volume are writable.
     read_only: true
     tmpfs:

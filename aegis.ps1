@@ -228,9 +228,9 @@ function Invoke-Certs {
     param([string[]]$CertArgs)
     $pkiDir = Join-Path $Root 'pki'
     $flags = ($CertArgs | Where-Object { $_ -eq '--force' }) -join ' '
-    Write-Step 'Generating lab PKI in pki/out (alpine:3.20 + openssl)'
+    Write-Step 'Generating lab PKI in pki/out (alpine:3.24 + openssl)'
     $ErrorActionPreference = 'Continue'
-    & docker run --rm -v "${pkiDir}:/pki" alpine:3.20 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh $flags"
+    & docker run --rm -v "${pkiDir}:/pki" alpine:3.24 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh $flags"
     if ($LASTEXITCODE -ne 0) {
         Fail "certificate generation failed (exit $LASTEXITCODE)."
     }

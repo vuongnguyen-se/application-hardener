@@ -1,7 +1,7 @@
 #!/bin/sh
 # Regression checks for pki/gen-certs.sh. Each case runs on a scratch copy, so
 # the real pki/out is never touched. Run (Windows or Linux):
-#   docker run --rm -v "<repo>/pki:/src:ro" alpine:3.20 sh -c "apk add -q openssl >/dev/null && sh /src/test-gen-certs.sh"
+#   docker run --rm -v "<repo>/pki:/src:ro" alpine:3.24 sh -c "apk add -q openssl >/dev/null && sh /src/test-gen-certs.sh"
 set -u
 
 SRC="$(cd "$(dirname "$0")" && pwd)/gen-certs.sh"

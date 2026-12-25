@@ -3,5 +3,5 @@
 ignored:
   # DL3018: pin versions in `apk add`. Alpine drops superseded package versions from
   # its mirrors, so exact pins break rebuilds within weeks. The base image tag
-  # (alpine:3.20) already fixes the release branch, which bounds what apk installs.
+  # (alpine:3.24) already fixes the release branch, which bounds what apk installs.
   - DL3018
