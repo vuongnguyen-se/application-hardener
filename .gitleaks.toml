@@ -1,0 +1,15 @@
+title = "Aegis gitleaks configuration"
+
+[extend]
+useDefault = true
+
+# No allowlist entries are currently required: verified 0 findings with
+# zricethezav/gitleaks:v8.30.1 on origin/main (working tree and full history)
+# and on the PR #16 preview (including edge-baseline/site/env.fixture and
+# .env.example).
+#
+# If a future synthetic test fixture causes a false positive, add a narrow
+# [[allowlists]] entry scoped to BOTH the exact file path and a specific
+# fake-value regex, with a comment explaining why. Never allowlist an entire
+# directory or file extension, never disable default rules, and never
+# allowlist a real secret.
