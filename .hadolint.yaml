@@ -1,0 +1,7 @@
+# hadolint settings for every Dockerfile in the repo (CI job lint-docker).
+# Any finding fails the build except the rules listed here, each with its reason.
+ignored:
+  # DL3018: pin versions in `apk add`. Alpine drops superseded package versions from
+  # its mirrors, so exact pins break rebuilds within weeks. The base image tag
+  # (alpine:3.24) already fixes the release branch, which bounds what apk installs.
+  - DL3018

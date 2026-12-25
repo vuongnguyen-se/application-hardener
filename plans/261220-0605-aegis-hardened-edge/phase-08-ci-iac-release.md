@@ -1,6 +1,6 @@
 ---
 title: "Phase 8: CI, Ansible Path & Release"
-status: todo
+status: in-progress
 ---
 
 # Phase 8: CI, Ansible Path & Release
@@ -98,7 +98,7 @@ release with a demo script and screenshots.
 
 ## Todo
 
-- [ ] P8-01 `.hadolint.yaml` + `ci.yml` lint jobs
+- [x] P8-01 `.hadolint.yaml` + `ci.yml` lint jobs
 - [ ] P8-02 `smoke` job with audit + artifact upload + verdict gate
 - [ ] P8-03 `gitleaks` config with justified fixture allowlist
 - [ ] P8-04 `trivy config` gate (HIGH/CRITICAL)

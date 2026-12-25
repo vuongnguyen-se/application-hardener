@@ -7,10 +7,10 @@ evidence, and an opt-in Loki/Promtail/Grafana observability profile.
 
 Repo: <https://github.com/vuongnguyen-se/application-hardener> - Compose project: `aegis`
 
-**Status: Phases 1-3 merged, Phase 4 in review** - hardened HTTPS edge (TLS 1.2/1.3, security
-headers, rate limits, read-only non-root container) in front of a hardened private API on an
-isolated network, plus a key-only SSH bastion with fail2ban. Audit, evidence and observability
-land in phases 5-7, CI/release in phase 8.
+**Status: Phases 1-5 merged** - hardened HTTPS edge (TLS 1.2/1.3, security headers, rate
+limits, read-only non-root container) in front of a hardened private API on an isolated
+network, a key-only SSH bastion with fail2ban, and a 34-check audit (`.\aegis.ps1 audit`).
+Baseline evidence lands in phase 6, docs and observability in phase 7, CI/release in phase 8.
 
 ## Quickstart (Windows)
 
@@ -39,7 +39,7 @@ Linux/WSL: `make up`, `make ps`, `make logs SVC=edge`, `make down` (mirror of `a
 
 | Container | Published on host | Notes |
 |-----------|-------------------|-------|
-| `aegis-edge` | `127.0.0.1:8080`, `127.0.0.1:8443` | `nginx-unprivileged`; 8080 only redirects (308) to HTTPS 8443, which proxies `/api/` to `app:3080` |
+| `aegis-edge` | `127.0.0.1:8080`, `127.0.0.1:8443` | Nginx as non-root UID 101; 8080 only redirects (308) to HTTPS 8443, which proxies `/api/` to `app:3080` |
 | `aegis-app` | - (internal only) | `node:22-alpine`, non-root, `/api/health` |
 | `aegis-bastion` | `127.0.0.1:2222` | OpenSSH key-only login as `ops`; fail2ban bans brute force; no internet egress |
 

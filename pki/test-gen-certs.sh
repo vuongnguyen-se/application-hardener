@@ -1,7 +1,7 @@
 #!/bin/sh
 # Regression checks for pki/gen-certs.sh. Each case runs on a scratch copy, so
 # the real pki/out is never touched. Run (Windows or Linux):
-#   docker run --rm -v "<repo>/pki:/src:ro" alpine:3.20 sh -c "apk add -q openssl >/dev/null && sh /src/test-gen-certs.sh"
+#   docker run --rm -v "<repo>/pki:/src:ro" alpine:3.24 sh -c "apk add -q openssl >/dev/null && sh /src/test-gen-certs.sh"
 set -u
 
 SRC="$(cd "$(dirname "$0")" && pwd)/gen-certs.sh"
@@ -21,7 +21,7 @@ fresh
 check "empty dir: first run succeeds" gen
 check "empty dir: all four files created" test -f "$O/ca.crt" -a -f "$O/ca.key" -a -f "$O/edge/edge.crt" -a -f "$O/edge/edge.key"
 check "empty dir: leaf verifies against CA" leaf_ok
-check "empty dir: edge/ holds only edge.crt and edge.key (F1)" test "$(ls "$O/edge" | tr '\n' ' ')" = "edge.crt edge.key "
+check "empty dir: edge/ holds only edge.crt and edge.key (F1)" test "$(find "$O/edge" -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | tr '\n' ' ')" = "edge.crt edge.key "
 check "empty dir: edge/ is enterable by nginx (755)" test "$(stat -c %a "$O/edge")" = "755"
 check "empty dir: no leaf left in out/ itself" test ! -e "$O/edge.crt" -a ! -e "$O/edge.key"
 

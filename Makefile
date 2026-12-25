@@ -3,7 +3,7 @@ SHELL := /bin/sh
 COMPOSE_FILE ?= compose.yaml
 DC := docker compose -f $(COMPOSE_FILE)
 # $(call gen_certs,<flags>): run pki/gen-certs.sh in alpine (host needs no openssl).
-gen_certs = docker run --rm -v "$(CURDIR)/pki:/pki" alpine:3.20 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh $(1)"
+gen_certs = docker run --rm -v "$(CURDIR)/pki:/pki" alpine:3.24 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh $(1)"
 
 ENV_FILE := .env
 PYTHON ?= python3
@@ -33,7 +33,7 @@ pki-dir:
 	@mkdir -p pki/out
 	@[ -w pki/out ] || { echo "ERROR: pki/out is not writable by $$(id -un) (owner: $$(stat -c %U pki/out)). An older certificate run created it as root. Fix the directory only, then rerun: sudo chown $$(id -u):$$(id -g) pki/out" >&2; exit 1; }
 
-# Reissue the leaf when ca.crt, edge.crt or edge.key is missing; gen-certs.sh
+# Reissue the leaf when ca.crt, edge/edge.crt or edge/edge.key is missing; gen-certs.sh
 # stops with recovery steps instead of replacing an incomplete CA.
 pki-ready: pki-dir
 	@[ -f pki/out/ca.crt ] && [ -f pki/out/edge/edge.crt ] && [ -f pki/out/edge/edge.key ] || $(call gen_certs,)

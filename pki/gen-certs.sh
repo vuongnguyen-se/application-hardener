@@ -1,7 +1,7 @@
 #!/bin/sh
 # Aegis lab PKI: a local certificate authority plus one edge leaf certificate.
 #
-# Runs inside alpine:3.20 (see `aegis.ps1 certs` / `make certs`), so the host
+# Runs inside alpine:3.24 (see `aegis.ps1 certs` / `make certs`), so the host
 # needs no openssl. Writes to ./out next to this script (gitignored):
 #   ca.crt   CA certificate - give this to curl/audit/browsers to trust the edge
 #   ca.key   CA private key - never leaves pki/out, mode 600
@@ -49,7 +49,7 @@ if [ "$ca_complete" -eq 0 ] && [ "$empty" -eq 0 ] && [ "$ROTATE_CA" != "1" ]; th
 pki: nothing was changed. A new CA would break every client that trusts the old ca.crt.
 pki: recover: restore the missing CA file(s) from your backup into pki/out, then rerun.
 pki: replace: to create a NEW CA on purpose (all clients must re-import ca.crt), run
-pki:   docker run --rm -e ROTATE_CA=1 -v "<repo>/pki:/pki" alpine:3.20 \
+pki:   docker run --rm -e ROTATE_CA=1 -v "<repo>/pki:/pki" alpine:3.24 \
 pki:     sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh --force"
 EOF
     exit 2

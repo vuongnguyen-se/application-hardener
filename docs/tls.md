@@ -10,7 +10,7 @@ overridden. `up` stops with an error if `EDGE_HTTPS_PORT` in `.env` is anything 
 
 ## Certificates
 
-`.\aegis.ps1 certs` (Linux/WSL: `make certs`) runs `pki/gen-certs.sh` inside `alpine:3.20`,
+`.\aegis.ps1 certs` (Linux/WSL: `make certs`) runs `pki/gen-certs.sh` inside `alpine:3.24`,
 so the host needs no openssl. `up` runs it automatically when `ca.crt`, `edge/edge.crt` or
 `edge/edge.key` is missing.
 
@@ -27,7 +27,7 @@ What `gen-certs.sh` does depends on what is already in `pki/out/`:
 Regression checks for these cases (runs on scratch copies, never touches `pki/out`):
 
 ```powershell
-docker run --rm -v "${PWD}\pki:/src:ro" alpine:3.20 sh -c "apk add -q openssl >/dev/null && sh /src/test-gen-certs.sh"
+docker run --rm -v "${PWD}\pki:/src:ro" alpine:3.24 sh -c "apk add -q openssl >/dev/null && sh /src/test-gen-certs.sh"
 ```
 
 | File in `pki/out/` (gitignored) | What | Lifetime |
@@ -97,7 +97,7 @@ Windows has no openssl on PATH, so run the client in a container that shares the
 network namespace (`127.0.0.1:8443` is then the edge itself):
 
 ```powershell
-docker run --rm --network container:aegis-edge -v "${PWD}\pki\out:/pki:ro" alpine:3.20 sh -c "apk add -q openssl >/dev/null; echo | openssl s_client -connect 127.0.0.1:8443 -servername aegis.local -CAfile /pki/ca.crt -tls1_3 2>&1 | grep -E '^New,|Verify return code'"
+docker run --rm --network container:aegis-edge -v "${PWD}\pki\out:/pki:ro" alpine:3.24 sh -c "apk add -q openssl >/dev/null; echo | openssl s_client -connect 127.0.0.1:8443 -servername aegis.local -CAfile /pki/ca.crt -tls1_3 2>&1 | grep -E '^New,|Verify return code'"
 ```
 
 | Probe flag | Expected |
@@ -120,7 +120,7 @@ missing in roughly one run in three.
 Check the leaf (exit code 0 means more than 14 days left):
 
 ```powershell
-docker run --rm -v "${PWD}\pki\out:/pki:ro" alpine:3.20 sh -c "apk add -q openssl >/dev/null; openssl x509 -in /pki/edge/edge.crt -noout -subject -enddate -checkend 1209600"
+docker run --rm -v "${PWD}\pki\out:/pki:ro" alpine:3.24 sh -c "apk add -q openssl >/dev/null; openssl x509 -in /pki/edge/edge.crt -noout -subject -enddate -checkend 1209600"
 ```
 
 Rotate the leaf (keeps the CA, so clients that trust `ca.crt` need no change), then reload
@@ -135,7 +135,7 @@ Replace the CA as well only on purpose (for example after a CA key leak). Every 
 re-import `ca.crt`:
 
 ```sh
-docker run --rm -e ROTATE_CA=1 -v "$PWD/pki:/pki" alpine:3.20 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh --force"
+docker run --rm -e ROTATE_CA=1 -v "$PWD/pki:/pki" alpine:3.24 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh --force"
 ```
 
 ## Troubleshooting

@@ -42,8 +42,9 @@ echo "$pub" | grep -Eq '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [^ ].*)?$' \
     || die "pki/out/id_ed25519.pub is not a single ssh-ed25519 public key. Nothing was changed."
 pub_key="$(echo "$pub" | cut -d' ' -f2)"
 key_key="$(ssh-keygen -y -f "$KEY" 2>/dev/null | cut -d' ' -f2)" || true
-[ -n "$key_key" ] && [ "$key_key" = "$pub_key" ] \
-    || die "pki/out/id_ed25519.pub does not match pki/out/id_ed25519. Nothing was changed."
+if [ -z "$key_key" ] || [ "$key_key" != "$pub_key" ]; then
+    die "pki/out/id_ed25519.pub does not match pki/out/id_ed25519. Nothing was changed."
+fi
 
 # Write via a temp file, and only when the content changes.
 if [ -f "$AUTH" ] && [ "$(cat "$AUTH")" = "$pub" ]; then

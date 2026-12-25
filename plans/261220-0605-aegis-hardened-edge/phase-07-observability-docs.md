@@ -1,6 +1,6 @@
 ---
 title: "Phase 7: Observability, Threat Model & Runbook"
-status: todo
+status: in-progress
 ---
 
 # Phase 7: Observability, Threat Model & Runbook
@@ -119,9 +119,9 @@ banned IP, lost key, suspected compromise).
 - [ ] P7-03 `docs/ARCHITECTURE.md` with Mermaid + trust boundaries
 - [ ] P7-04 `docs/THREAT-MODEL.md` STRIDE -> control -> check ID
 - [ ] P7-05 `docs/RUNBOOK.md` with 8 executed procedures
-- [ ] P7-06 `docs/DECISIONS.md` ADRs
+- [x] P7-06 `docs/DECISIONS.md` ADRs
 - [ ] P7-07 `docs/DOCKER-UFW.md` gotcha + local proof
-- [ ] P7-08 `SECURITY.md` + `CONTRIBUTING.md`
+- [x] P7-08 `SECURITY.md` + `CONTRIBUTING.md`
 - [ ] P7-09 README final pass
 - [ ] P7-10 `compose.observability.yaml`: Loki + Promtail (volume-only, no socket) + Grafana provisioning + dashboard, behind `--profile obs`
 - [ ] P7-11 `aegis.ps1 obs-up/obs-down/obs-status` + verify dashboard shows the 429 spike and Loki returns nginx lines
