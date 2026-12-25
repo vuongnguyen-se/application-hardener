@@ -1,8 +1,8 @@
 # Cross-review: each lane is reviewed by the OTHER developer.
 # Dev A = vuongnguyen-se (edge / bastion / docs / CI-infra)
 # Dev B = NguyenTrung1375 (app / audit / evidence / release)
-# GitHub auto-requests these reviewers. On the free private plan this is a
-# request, not a block - the merge rule is enforced by process (see docs/CONTRIBUTING.md).
+# GitHub auto-requests these reviewers. main currently has no branch protection, so this
+# is a request, not a block - the merge rule is kept by process (see docs/CONTRIBUTING.md).
 
 # Default: shared files, both developers review
 *                    @vuongnguyen-se @NguyenTrung1375
@@ -18,6 +18,8 @@
 /compose.observability.yaml @NguyenTrung1375
 /aegis.ps1           @NguyenTrung1375
 /Makefile            @NguyenTrung1375
+/scripts/            @NguyenTrung1375
+/SECURITY.md         @NguyenTrung1375
 
 # Lane B files -> reviewed by Dev A
 /app/                @vuongnguyen-se
@@ -25,3 +27,21 @@
 /reports/            @vuongnguyen-se
 /edge-baseline/      @vuongnguyen-se
 /compose.baseline.yaml @vuongnguyen-se
+
+# Exceptions inside the other lane's folders (later lines win)
+/docs/api.md         @vuongnguyen-se
+/docs/AUDIT.md       @vuongnguyen-se
+/docs/BASELINE.md    @vuongnguyen-se
+/docs/DEMO.md        @vuongnguyen-se
+/CHANGELOG.md        @vuongnguyen-se
+/audit/logwatch.py   @NguyenTrung1375
+
+# Shared files: each holds blocks owned by both lanes (see the ownership matrix in
+# docs/CONTRIBUTING.md), so both developers are owners. These come last so they win
+# over the lane rules above. GitHub skips the PR author, so the other developer reviews.
+/compose.yaml        @vuongnguyen-se @NguyenTrung1375
+/aegis.ps1           @vuongnguyen-se @NguyenTrung1375
+/Makefile            @vuongnguyen-se @NguyenTrung1375
+/.env.example        @vuongnguyen-se @NguyenTrung1375
+/.github/CODEOWNERS  @vuongnguyen-se @NguyenTrung1375
+/.github/pull_request_template.md @vuongnguyen-se @NguyenTrung1375
