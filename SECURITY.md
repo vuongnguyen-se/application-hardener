@@ -30,11 +30,13 @@ above, findings that need root on the host, and denial of service against a lapt
 
 ## Reporting
 
-The repo is private. If you have access and find a problem:
+The repo is public, so report problems privately through GitHub:
 
 1. **Do not** open a public issue, paste a working exploit in a PR, or post secrets.
-2. Message both maintainers privately: `@vuongnguyen-se` (edge, bastion, docs, CI) and
-   `@NguyenTrung1375` (app, audit, evidence, release).
+2. Use [Report a vulnerability](https://github.com/vuongnguyen-se/application-hardener/security/advisories/new)
+   (the repo's **Security** tab, then **Report a vulnerability**). Only you and the maintainers
+   can see the report: `@vuongnguyen-se` (edge, bastion, docs, CI) and `@NguyenTrung1375`
+   (app, audit, evidence, release).
 3. Include what you ran, what you expected, what happened, and the commit hash.
 
 We aim to reply within 3 days. A fix ships through the normal PR flow, with a regression
