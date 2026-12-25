@@ -13,7 +13,7 @@ check() { # check <description> <command...>
 }
 fresh() { D="$(mktemp -d)"; cp "$SRC" "$D/gen-certs.sh"; O="$D/out"; }
 gen() { sh "$D/gen-certs.sh" "$@" >"$D/log" 2>&1; }
-snap() { (cd "$O" 2>/dev/null && sha256sum * 2>/dev/null | sort); }
+snap() { (cd "$O" 2>/dev/null && sha256sum ./* 2>/dev/null | sort); }
 leaf_ok() { openssl verify -CAfile "$O/ca.crt" "$O/edge.crt" >/dev/null 2>&1; }
 
 # 1. First run on an empty directory creates the full set.
