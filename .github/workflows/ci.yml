@@ -1,0 +1,89 @@
+# Lint and unit-test gate. Runs on every pull request and on pushes to main.
+# No job needs secrets, a domain or a running stack.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-docker:
+    name: lint-docker (hadolint)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: hadolint every Dockerfile
+        run: |
+          files=$(git ls-files '*Dockerfile')
+          printf 'Checking:\n%s\n' "$files"
+          docker run --rm -v "$PWD:/repo:ro" -w /repo hadolint/hadolint:v2.12.0 \
+            hadolint --config .hadolint.yaml $files
+
+  lint-nginx:
+    name: lint-nginx (nginx -t)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the edge image
+        run: docker build -t aegis-edge-ci edge
+      - name: Create a throwaway certificate
+        # The real lab PKI is never in git; nginx -t only needs a readable cert and key.
+        run: |
+          mkdir -p "$RUNNER_TEMP/pki"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+            -subj "/CN=localhost" \
+            -keyout "$RUNNER_TEMP/pki/edge.key" -out "$RUNNER_TEMP/pki/edge.crt"
+          chmod 644 "$RUNNER_TEMP/pki/edge.key"   # the edge runs as UID 101
+      - name: nginx -t on the built config
+        # The upstream "app" must resolve for the test, so map it to loopback.
+        run: |
+          docker run --rm --add-host app:127.0.0.1 \
+            -v "$RUNNER_TEMP/pki:/etc/nginx/pki:ro" \
+            aegis-edge-ci nginx -t
+
+  lint-sh:
+    name: lint-sh (shellcheck)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck every shell script
+        run: |
+          files=$(git ls-files '*.sh')
+          printf 'Checking:\n%s\n' "$files"
+          docker run --rm -v "$PWD:/repo:ro" -w /repo koalaman/shellcheck:v0.10.0 $files
+
+  lint-py:
+    name: lint-py (compile)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Byte-compile every audit module
+        run: python -m compileall -q audit
+
+  test-audit:
+    name: test-audit (unit tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run the audit unit tests
+        run: python -m unittest discover -s audit -p "test_*.py" -v
