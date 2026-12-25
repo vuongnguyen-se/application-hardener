@@ -1,4 +1,4 @@
-"""Unit tests for Phase 6 Sprint A documentation (P6-01.1 and P6-01.2)."""
+"""Unit tests for the baseline lab documentation and 34-ID comparison matrix."""
 
 from __future__ import annotations
 

@@ -338,7 +338,7 @@ def default_http_getter(
 
 
 def expected_baseline_bindings(config: BaselineHealthConfig) -> dict[str, frozenset[str]]:
-    """Canonical service-to-TCP-binding contract shared by readiness checks and Sprint B."""
+    """Canonical service-to-TCP-binding contract for baseline readiness checks."""
     return {
         config.edge_service: EXPECTED_EDGE_BINDINGS,
         config.app_service: EXPECTED_APP_BINDINGS,
