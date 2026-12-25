@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# P6-01.3: Deliberately insecure baseline edge (lab-only, loopback-only).
+# Deliberately insecure baseline edge (lab-only, loopback-only).
 # Runs as root on stock nginx:1.27-alpine to contrast with the hardened
 # unprivileged image in edge/Dockerfile. Never deploy outside a local lab.
 FROM nginx:1.27-alpine

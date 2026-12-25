@@ -7,91 +7,34 @@
 > edge using the same application source and leaf certificate. All bindings stay on loopback
 > (`127.0.0.1`), and all fixture data is synthetic with no real secrets.
 >
-> **Token isolation (R4):** `compose.baseline.yaml` requires a dedicated disposable
+> **Token isolation:** `compose.baseline.yaml` requires a dedicated disposable
 > `BASELINE_API_TOKEN` (mapped into `app`'s `API_TOKEN` inside the container) and refuses to
-> fall back to hardened `API_TOKEN`. The runner (`audit/evidence_runner.py`, `P6-04`) supplies
+> fall back to hardened `API_TOKEN`. The runner (`audit/evidence_runner.py`) supplies
 > that same one-time `BASELINE_API_TOKEN` to the baseline audit client subprocess without logging
 > or persisting it in `.env`, reports, or snapshots.
 
-## 1. Input Reconciliation (P6-01.1)
+## 1. 34-ID Comparison Matrix
 
-Branch: `dev-b/feat/p06-baseline-evidence` branched from `a771cd194fb992ec70236f2259eb11cb4e19dea5`
-(keeping `dev-b/feat/p05-audit-harness` untouched at `a771cd1`).
-
-### Phase 1–5 SHAs and status
-
-| Phase | Commit / Merge SHA | Board / PR Reference | Status |
-| --- | --- | --- | --- |
-| P1 | `5936def` (`v0.0.1-skeleton`) | P1-01..P1-08 | Merged in `main` |
-| P2 | `2ed948b` (merged via `8082cb0`) | PR #1, P2-09 `[x]` | Merged in `main` |
-| P3 | `7e2322e` (merged via `6a626a3`) | PR #3, P3-01..P3-08 `[x]` | Merged in `main` |
-| P4 | `0050741` | PR #7, P4-05 `[x]` | Merged in `main` |
-| P5 (PR #6) | `0b043cc` (squash-merged to `origin/main` as `edc498d`) | PR #6, P5-07 `[ ]` | Squash-merged on `origin/main` (`edc498d`); Dev A verified 36/36 unit and 34/34 audit (score 100, PASS) on `0b043cc`; board checkboxes pending |
-| P5 (follow-up) | `a771cd1` | Issue #10 item #8 | Local on `dev-b/feat/p05-audit-harness` (not pushed; not yet in `origin/main` `edc498d`; requires separate retest beyond `0b043cc`) |
-
-### Required components present on this branch
-
-| Component | Path(s) | Presence | Notes |
-| --- | --- | --- | --- |
-| `app` | `app/Dockerfile`, `app/server.js`, `app/package.json` | Present | Zero-dependency Node API, internal port `3080` |
-| `edge` | `edge/Dockerfile`, `edge/nginx.conf`, `edge/conf.d/`, `edge/snippets/` | Present | Hardened unprivileged Nginx (`8080`/`8443`) |
-| `bastion` | `bastion/Dockerfile`, `bastion/entrypoint.sh`, `bastion/sshd_config`, `bastion/jail.local` | Present | Key-only OpenSSH + fail2ban (`2222`) |
-| `audit` | `audit/aegis_audit.py`, `audit/checks_*.py`, `audit/test_audit.py` | Present | 34 checks, Python stdlib only |
-| `certs` | `pki/gen-certs.sh`, `aegis.ps1 certs`, `Makefile certs` | Present | Script tracked; generated `pki/out/` is gitignored |
-| `keys` | `pki/ensure-keys.sh`, `aegis.ps1 keys`, `Makefile keys` | Present | Script tracked; generated `pki/out/` is gitignored |
-
-`docker compose config --services` (with placeholder `API_TOKEN`) reports `app`, `bastion`, and `edge`.
-
-### Merge / sync files carried across P4 and P5
-
-- `Makefile` and `aegis.ps1` (originally merged in `0b043cc` with a placeholder `audit:baseline` exiting `2`; on this Phase 6 branch both wrappers now invoke `audit/evidence_runner.py` for `baseline`, `audit:baseline` alias, and `evidence`).
-- `audit/checks_http.py`, `audit/test_audit.py`, `docs/AUDIT.md` (only diff between `origin/main` `edc498d` and `a771cd1`: Issue #10 item #8 HTTP 429 recovery classification).
-- When opening the Phase 6 PR, sync `dev-b/feat/p06-baseline-evidence` with `origin/main` after the `a771cd1` follow-up lands.
-
-### Resolved Phase 5 decisions (R5)
-
-Dev A confirmed in [Issue #10 comment #7990215640](https://github.com/vuongnguyen-se/application-hardener/issues/10#issuecomment-7990215640)
-(2026-12-23) that **Phase 6 is unblocked**:
-
-- **Item #4 (critical skip forces `FAIL`)**: agreed (already documented in `docs/AUDIT.md`).
-- **Item #12 (one item per run in the 500-item store)**: accepted as a documented lab limitation.
-- **Full-stack verification scope**: Dev A's 36/36 unit + 34/34 audit (score 100, `PASS`) applies to **`0b043cc`** (`edc498d`). The local HTTP 429 follow-up **`a771cd1`** (Issue #10 item #8) still requires its own review/retest after landing on `main`.
-- **Housekeeping leftover**: tick `P5-01..P5-09` in `TASKS.md` and set `phase-05-audit-harness.md` to `status: done` in the follow-up PR.
-
-### Live integration blockers (`BLOCKED`)
-
-Implementation of Sprints A–E (`P6-01`..`P6-08` code, runner, wrappers, comparator, and runbook)
-is present on this branch. Official default-port evidence collection (`.\aegis.ps1 evidence` /
-`make evidence`) and final `README.md` publication are currently **`BLOCKED`** on:
-
-1. **No generated local `.env` or `pki/out/`** (`ca.crt`, `edge.crt`, `edge.key`, `authorized_keys`) in this worktree.
-2. **Incomplete running stack**: the currently running WSL Docker stack contains `aegis-edge` (publishing `127.0.0.1:8080` only, no `8443`) and `aegis-app`, without `aegis-bastion`. Tests must not disturb it.
-3. **P5 follow-up drift**: `a771cd1` is local only, not yet included in `origin/main` (`edc498d`), and has no 34/34 full-stack retest yet (34/34 belongs to `0b043cc`).
-4. **Pending official default-port run and Dev A alignment**: `README.md` evidence block waits for default-port `reports/after.md`, `reports/score.md`, and `reports/run.json` plus Dev A confirmation on `NET-01` (`3001`) and `LOG-02` (plain-text log).
-
-## 2. 34-ID Comparison Matrix (P6-01.2)
-
-> **Design expectation only — NOT measured data.** No official default-port `before.json`,
-> `after.json`, or `score.md` is published in this checkout (awaiting default-port integration
-> unblock; see Section 1).
+> **Design expectation only — NOT measured data.** See the [generated score report](../reports/score.md)
+> for measured results and the [README](../README.md#evidence-baseline-vs-hardened) for the host.
 
 Catalogue parity matches `audit/aegis_audit.py` exactly: **34 unique IDs**, total weight **96**
 (`critical`=5 × 5 = 25, `high`=3 × 16 = 48, `medium`=2 × 10 = 20, `low`=1 × 3 = 3).
 No severity is changed and no ID is added or removed.
 
-The **7 mandatory baseline `fail` IDs** required for P6-05 acceptance are marked **`mandatory`**:
+The **7 mandatory baseline `fail` IDs** required for acceptance are marked **`mandatory`**:
 `NET-02`, `TLS-01`, `TLS-02`, `HDR-01`, `HDR-08`, `HTTP-01`, `HTTP-04`. None of these 7 accepts
 a `skip` for final sign-off.
 
 | ID | Category | Severity | Related Config | Expected Baseline (before) | Expected Hardened (after) | Allowed Skip Reason |
 | --- | --- | --- | --- | --- | --- | --- |
-| NET-01 | NET | critical | `compose.baseline.yaml` vs `compose.yaml` (`ports`) | Actual loopback bindings (`8080`, `8443`, `3001`); Dev A to confirm whether `3001` also fails NET-01 | Only `8080`, `8443`, `2222` on `127.0.0.1` | Probe timeout/os_error or Docker metadata unavailable (critical skip makes P5 verdict `FAIL`) |
+| NET-01 | NET | critical | `compose.baseline.yaml` vs `compose.yaml` (`ports`) | `fail`: app port `3001` is published alongside `8080` and `8443` | Only `8080`, `8443`, `2222` on `127.0.0.1` | Probe timeout/os_error or Docker metadata unavailable (critical skip makes the verdict `FAIL`) |
 | NET-02 | NET | critical | `compose.baseline.yaml` `127.0.0.1:3001:3080` vs `compose.yaml` `expose: 3080` | **mandatory** `fail`: host reaches app on `127.0.0.1:3001` | `pass`: port `3080` refused and `aegis-app` healthy without host binding | None for baseline sign-off (**mandatory**); hardened requires running healthy app metadata |
 | NET-03 | NET | high | Host loopback datastore ports (`5432`, `3306`, `6379`, `27017`, `9200`, `11211`) | `pass` if no unrelated local listener collides | `pass` if all datastore ports refused | Inconclusive non-refused TCP probe (e.g., timeout) |
-| NET-04 | NET | high | `bastion` omitted in baseline vs `compose.yaml` `127.0.0.1:2222:22` | `fail`: bastion SSH absent (`2222` refused; P5 baseline rule) | `pass`: `aegis-bastion` owns `127.0.0.1:2222->22/tcp` with `SSH-2.0-` banner | Inconclusive TCP probe or Docker unavailable to confirm owner |
+| NET-04 | NET | high | `bastion` omitted in baseline vs `compose.yaml` `127.0.0.1:2222:22` | `fail`: bastion SSH absent (`2222` refused; baseline rule) | `pass`: `aegis-bastion` owns `127.0.0.1:2222->22/tcp` with `SSH-2.0-` banner | Inconclusive TCP probe or Docker unavailable to confirm owner |
 | TLS-01 | TLS | high | `edge-baseline/nginx.conf` `ssl_protocols` + `DEFAULT:@SECLEVEL=0` vs `edge/nginx.conf` `TLSv1.2 TLSv1.3` | **mandatory** `fail`: TLS 1.0 handshake accepted | `pass`: TLS 1.0 refused with protocol-version alert | None for baseline sign-off (**mandatory**); OpenSSL client unsupported/EOF skips only in non-mandatory diagnostics |
 | TLS-02 | TLS | high | `edge-baseline/nginx.conf` `ssl_protocols` + `DEFAULT:@SECLEVEL=0` vs `edge/nginx.conf` `TLSv1.2 TLSv1.3` | **mandatory** `fail`: TLS 1.1 handshake accepted | `pass`: TLS 1.1 refused with protocol-version alert | None for baseline sign-off (**mandatory**); OpenSSL client unsupported/EOF skips only in non-mandatory diagnostics |
-| TLS-03 | TLS | critical | Both mount `pki/out/edge.crt` and `edge.key` read-only | `pass`: TLS 1.2 handshake succeeds (same leaf) | `pass`: TLS 1.2 handshake succeeds with ECDHE AEAD cipher | Client lacks TLS 1.2 support (critical skip makes P5 verdict `FAIL`) |
+| TLS-03 | TLS | critical | Both mount `pki/out/edge.crt` and `edge.key` read-only | `pass`: TLS 1.2 handshake succeeds (same leaf) | `pass`: TLS 1.2 handshake succeeds with ECDHE AEAD cipher | Client lacks TLS 1.2 support (critical skip makes the verdict `FAIL`) |
 | TLS-04 | TLS | high | Both enable `TLSv1.3` with the same leaf | `pass`: TLS 1.3 handshake succeeds (same leaf) | `pass`: TLS 1.3 handshake succeeds | Client lacks TLS 1.3 support |
 | TLS-05 | TLS | high | Shared `pki/out/edge.crt` + `pki/out/ca.crt` | `pass`: verifies against lab CA for `localhost` and `aegis.local` | `pass`: verifies against lab CA for `localhost` and `aegis.local` | Missing CA file |
 | TLS-06 | TLS | medium | Shared leaf SPKI and expiry in `pki/out/edge.crt` | `pass`: same leaf validity (>= 14d) and key strength | `pass`: same leaf validity (>= 14d) and key strength | No leaf certificate DER captured |
@@ -113,11 +56,11 @@ a `skip` for final sign-off.
 | HTTP-07 | HTTP | medium | `edge-baseline/nginx.conf` (stock default body size, plain-text log) vs `client_max_body_size 1m` + JSON log | `skip` (no JSON `request_id` edge log to verify edge origin) or `fail` if proxied upstream | `pass`: edge rejects 1.1 MiB with `413` and empty `upstream_time` in JSON log | Missing edge JSON log, missing `X-Request-ID`, or persistent `429` |
 | HTTP-08 | HTTP | high | `edge-baseline/nginx.conf` (no `limit_req`/`limit_conn`) vs `edge/nginx.conf` `30r/m burst=10` | `fail`: burst of 25 requests triggers no `429` | `pass`: `200 ok` control followed by `429` during burst | Health probe unavailable or `burst_1` already `429` |
 | HTTP-09 | HTTP | medium | Shared `app/server.js` and stock Nginx error bodies | `pass` if no stack-trace markers appear in observed `>= 400` responses | `pass`: no stack-trace markers in error bodies | No error responses (`>= 400`) observed |
-| ISO-01 | ISO | critical | `bastion` omitted in `compose.baseline.yaml` vs `compose.yaml` `bastion` on `app-net` | `skip`: bastion container absent in baseline (not converted to `fail`) | `pass`: bastion reaches `http://app:3080/api/health` (`200 ok`) | Container missing/stopped/unavailable or Docker timeout (critical skip makes P5 verdict `FAIL`) |
+| ISO-01 | ISO | critical | `bastion` omitted in `compose.baseline.yaml` vs `compose.yaml` `bastion` on `app-net` | `skip`: bastion container absent in baseline (not converted to `fail`) | `pass`: bastion reaches `http://app:3080/api/health` (`200 ok`) | Container missing/stopped/unavailable or Docker timeout (critical skip makes the verdict `FAIL`) |
 | ISO-02 | ISO | critical | `compose.baseline.yaml` `baseline-net` (non-internal bridge) vs `compose.yaml` `app-net` (`internal: true`) | `fail`: `app` attached to non-internal `baseline-net` | `pass`: egress blocked, external control ok, internal-only network | Docker/node unavailable, local health control failed, or external control offline |
 | ISO-03 | ISO | high | `edge-baseline` + `app` on `baseline-net` vs `edge` + `app` on `app-net` | `pass`: `edge-baseline` reaches `http://app:3080/api/health` (`200 ok`) | `pass`: `edge` reaches `http://app:3080/api/health` (`200 ok`) | Container missing/stopped/unavailable or Docker timeout |
 | LOG-01 | LOG | medium | `edge-baseline/nginx.conf` plain-text `main` format vs `edge/nginx.conf` `aegis_json` | `fail`: plain-text access log fails JSON parsing | `pass`: JSON access log parses and correlates current `request_id` | Container/log unavailable or no current `request_id` captured |
-| LOG-02 | LOG | high | Neither `main` nor `aegis_json` logs `Authorization` | `fail`: plain-text log has no JSON `request_id`, so current P5 `LOG-02` cannot confirm auth POST correlation (no token leak; confirm with Dev A if skip is preferred) | `pass`: `API_TOKEN` absent and auth POST `request_id` correlated | Missing `API_TOKEN`, missing log, or no confirmed `201` auth POST `request_id` |
+| LOG-02 | LOG | high | Neither `main` nor `aegis_json` logs `Authorization` | `fail`: plain-text log has no JSON `request_id`, so the authenticated POST cannot be correlated even though the inspected log contains no token | `pass`: `API_TOKEN` absent and auth POST `request_id` correlated | Missing `API_TOKEN`, missing log, or no confirmed `201` auth POST `request_id` |
 | LOG-03 | LOG | medium | `bastion` omitted in `compose.baseline.yaml` vs `bastion` fail2ban `sshd` jail | `skip`: bastion container absent in baseline (not converted to `fail`) | `pass`: fail2ban `sshd` jail active | Container missing/stopped/unavailable or Docker timeout |
 
 Baseline skips (`ISO-01`, `LOG-03`, and any unobservable `LOG-02`/`HTTP-07`) remain `skip` with an
@@ -125,7 +68,7 @@ explicit reason and are never relabelled `fail` to inflate the score delta. Like
 `TLS-03..06`, and `HTTP-05/06/09` reflect the shared application and leaf certificate rather than
 synthetic regressions.
 
-## 3. Clean-Checkout Preparation (P6-08.1)
+## 2. Clean-Checkout Preparation
 
 No ignored file is required in Git. From a clean checkout on a **private loopback-only lab host**:
 
@@ -145,14 +88,14 @@ No ignored file is required in Git. From a clean checkout on a **private loopbac
 5. **Ports**: ensure `127.0.0.1:3001` is free, and ports `8080`, `8443`, and `2222` are either
    free or owned by the local Compose project `aegis`.
 
-## 4. Commands, Side Effects, and Exit Codes
+## 3. Commands, Side Effects, and Exit Codes
 
 | Windows (`aegis.ps1`) | Linux/WSL (`Makefile`) | Behavior |
 | --- | --- | --- |
-| `.\aegis.ps1 baseline` | `make baseline` | Runs preflight (rejects conflicting `COMPOSE_PROJECT_NAME`/`COMPOSE_FILE`), pins `-p aegis` and `-p aegis-baseline`, stops hardened only if running and owned, builds/runs `aegis-baseline`, verifies binding + leaf + non-empty `app` image + real protocol evidence for all 7 mandatory fails, cleans up in `finally` (requiring TCP `refused` on `3001`), restores hardened **only if it was originally running** (and cleanup succeeded), and writes `reports/before.{json,md}` plus `reports/run.json` (`kind: "baseline_only"`, invalidating any stale pair) and `reports/runs/<run_id>/`. |
+| `.\aegis.ps1 baseline` | `make baseline` | Runs preflight (rejects conflicting `COMPOSE_PROJECT_NAME`/`COMPOSE_FILE`), pins `-p aegis` and `-p aegis-baseline`, stops hardened only if running and owned, builds/runs `aegis-baseline`, verifies binding + leaf + non-empty `app` image + real protocol evidence for all 7 mandatory fails, cleans up in `finally` (requiring TCP `refused` on `3001`), restores hardened **only if it was originally running** (and cleanup succeeded), and writes `reports/before.{json,md}` plus `reports/run.json` (`kind: "baseline_only"`, invalidating any stale pair) and `reports/runs/<run_id>/`. The next verified `evidence` run retires the restore tag once unused. |
 | `.\aegis.ps1 audit:baseline` | `make audit:baseline` | Alias for `baseline` (has the same stack stop/start side effects). |
 | `.\aegis.ps1 evidence` | `make evidence` | Runs the baseline phase, verifies clean teardown, starts hardened `aegis` (all 3 services healthy, exact bindings, matching `app` image ID and leaf SHA-256), runs hardened audit, validates via `audit/compare.py`, and atomically publishes all 6 files (`before.{json,md}`, `after.{json,md}`, `score.md`, `run.json` with `kind: "evidence_pair"`) to both `reports/` and `reports/runs/<run_id>/` with byte-exact rollback on failure. On any baseline failure or `KeyboardInterrupt` after stopping hardened (and once cleanup succeeds), restores hardened without running `after` or overwriting reports. |
-| `python audit/compare.py <run_dir>` | `python3 audit/compare.py <run_dir>` | Validates `run.json` SHA-256 receipt (`evidence_pair` only, parity fields when present) plus both JSON reports (including real protocol evidence for all 7 mandatory fails) and writes `score.md` when delta >= 40. Works on both `reports/` and `reports/runs/<run_id>/`. |
+| `python audit/compare.py <run_dir>` | `python3 audit/compare.py <run_dir>` | Validates `run.json` SHA-256 receipt (`evidence_pair` only, parity fields when present) plus both JSON reports (including real protocol evidence for all 7 mandatory fails) and writes `score.md` when delta >= 40. Works on both `reports/` and `reports/runs/<run_id>/`. The next verified `evidence` run retires the restore tag once unused. |
 
 ### Side effects
 
@@ -164,6 +107,11 @@ No ignored file is required in Git. From a clean checkout on a **private loopbac
   baseline audit runs, then removes all containers and networks in `finally`.
 - Never commit `reports/*.json` or `reports/runs/` into Git.
 
+If the hardened audit returns exit 1, the runner prints the score, verdict, counts
+and failed or skipped check IDs from the validated temporary report. It discards
+the failed run and preserves the published pair. For a NET-03 failure, check for
+local database listeners on ports 5432, 3306, 6379, 27017, 9200 and 11211.
+
 ### Exit codes
 
 | Tool / Command | `0` | `1` | `2` / `130` |
@@ -173,9 +121,9 @@ No ignored file is required in Git. From a clean checkout on a **private loopbac
 | `baseline` / `audit:baseline` | Valid baseline `FAIL` (all 7 mandatory IDs with protocol evidence) + verified cleanup (+ restore if originally running) | Baseline completed without expected `FAIL` / mandatory evidence | `2`: preflight, lock, Docker, cleanup, or restore failure; `130`: `KeyboardInterrupt` (after cleanup/safe restore) |
 | `evidence` | Valid baseline + verified cleanup + hardened `PASS` (matching `app` image & leaf, no critical/high skip) + delta >= 40 + all 6 files published | Audit, coverage, evidence, or delta gate failed (existing reports kept) | `2`: preflight, lock, Docker, cleanup, image/leaf mismatch, publish/UTF-8, or I/O failure; `130`: `KeyboardInterrupt` (after cleanup/safe restore) |
 
-## 5. Teardown Proof and Recovery After an Interrupted Run
+## 4. Teardown Proof and Recovery After an Interrupted Run
 
-Verify no baseline container, network, or port binding remains (`B3`):
+Verify no baseline container, network, or port binding remains:
 
 ```powershell
 docker ps -a --filter "label=com.docker.compose.project=aegis-baseline" --format "{{.Names}}"
@@ -212,7 +160,7 @@ Check all three services, bindings and `docker inspect --format '{{.Image}}' aeg
 before considering removal of the recovery tag. Keep it while any container still
 references it. A forced process kill may require manual recovery.
 
-### Runner image retention (R21)
+### Runner image retention
 
 A normal evidence run retains one current `aegis-app-run:<run-id>` tag and no
 historical builds. A standalone restore can instead leave the current container
@@ -239,14 +187,14 @@ retain image IDs for comparison and do not pin Docker images.
 - Only an explicit daemon conflict with no partial output and a fresh match of the
   original image ID qualifies for retry. An ambiguous removal, interrupted
   command or failed recheck leaves the tag outside automatic collection.
-- Unknown tags, including pre-R21 tags, are never adopted by name. Missing or
+- Unknown tags, including tags created before ownership tracking, are never adopted by name. Missing or
   invalid records, interrupted builds without a matching ID and unavailable
   Docker checks can leave tags behind. Failed removals warn on stderr without
   changing workflow results. Recorded candidates are retried on a later verified
   run. Avoid concurrent external retagging or container creation in the lab
   because Docker checks and removal are separate operations.
 
-## 6. Offline Verification and `README.md` Draft Block (P6-08.2)
+## 5. Offline Verification
 
 ```powershell
 python -m compileall audit
@@ -256,9 +204,3 @@ python audit/compare.py --help
 python audit/evidence_runner.py --help
 .\aegis.ps1 help
 ```
-
-> Do not populate `README.md` with hand-written numbers or links to missing reports. After an
-> accepted default-port `.\aegis.ps1 evidence` run produces `reports/after.md` and
-> `reports/score.md`, copy the generated values into `README.md` with Dev A (10–15 lines covering
-> score before/after, TLS 1.0/1.1, security headers, app port exposure, and P4 fail2ban evidence
-> only if sourced from an executed P4 report).

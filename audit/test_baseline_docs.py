@@ -24,7 +24,7 @@ def _parse_matrix_rows(markdown_text: str) -> list[list[str]]:
     rows: list[list[str]] = []
     for raw_line in markdown_text.splitlines():
         line = raw_line.strip()
-        if line.startswith("## 2. 34-ID Comparison Matrix"):
+        if line.startswith("## 1. 34-ID Comparison Matrix"):
             in_section = True
             continue
         if in_section and line.startswith("## "):
@@ -47,41 +47,32 @@ class BaselineInputsDocTests(unittest.TestCase):
         self.assertIn("127.0.0.1", self.text)
         self.assertIn("synthetic", self.text.lower())
 
-    def test_p6_01_1_records_shas_components_and_blockers(self) -> None:
-        for sha in ("5936def", "2ed948b", "8082cb0", "7e2322e", "6a626a3", "0050741", "0b043cc", "edc498d", "a771cd1"):
-            self.assertIn(sha, self.text, f"missing SHA {sha}")
-
-        for ref in ("P2-09", "P4-05", "P5-07", "dev-b/feat/p06-baseline-evidence"):
-            self.assertIn(ref, self.text, f"missing reference {ref}")
-
-        for component in ("`app`", "`edge`", "`bastion`", "`audit`", "`certs`", "`keys`"):
-            self.assertIn(component, self.text, f"missing component {component}")
-
-        for sync_file in ("Makefile", "aegis.ps1", "audit/checks_http.py", "audit/test_audit.py", "docs/AUDIT.md"):
-            self.assertIn(sync_file, self.text, f"missing sync file {sync_file}")
-
-        self.assertIn("BLOCKED", self.text)
-        self.assertIn("pki/out/", self.text)
-        self.assertIn(".env", self.text)
+    def test_runbook_links_generated_evidence_without_host_snapshot(self) -> None:
+        self.assertNotIn("Input Reconciliation", self.text)
+        self.assertNotIn("BLOCKED", self.text)
+        self.assertNotIn("confirm with Dev A", self.text)
         self.assertIn("BASELINE_API_TOKEN", self.text)
-        self.assertIn("issues/10#issuecomment-7990215640", self.text)
-        self.assertNotIn("Pending Dev A sign-off on P5 items #4 and #12", self.text)
-        self.assertIn("34/34", self.text)
-        self.assertIn("0b043cc", self.text)
+        self.assertIn("pki/out/", self.text)
+        self.assertIn("retires the restore tag once unused", self.text)
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("## Evidence: baseline vs hardened", readme)
+        for name in ("before.md", "after.md", "score.md"):
+            self.assertIn(f"(./reports/{name})", readme)
+            self.assertTrue((REPO_ROOT / "reports" / name).is_file())
 
     def test_p6_08_1_runbook_covers_commands_exit_codes_and_recovery(self) -> None:
         for marker in (
-            "## 3. Clean-Checkout Preparation",
-            "## 4. Commands, Side Effects, and Exit Codes",
-            "## 5. Teardown Proof and Recovery",
-            "## 6. Offline Verification",
+            "## 2. Clean-Checkout Preparation",
+            "## 3. Commands, Side Effects, and Exit Codes",
+            "## 4. Teardown Proof and Recovery",
+            "## 5. Offline Verification",
             "aegis.ps1 baseline",
             "aegis.ps1 evidence",
             "make baseline",
             "make evidence",
             "audit/compare.py",
             ".aegis-evidence.lock",
-            "Do not populate `README.md` with hand-written numbers",
+            "failed or skipped check IDs",
         ):
             self.assertIn(marker, self.text, f"missing runbook section/marker: {marker}")
         self.assertNotIn("Sprint B–E not yet implemented", self.text)

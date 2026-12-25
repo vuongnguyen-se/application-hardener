@@ -46,7 +46,7 @@ services:
       TRUST_PROXY: "${TRUST_PROXY:-1}"
     ports:
       # NET-02: intentionally published on loopback 3001->3080 to demonstrate
-      # direct app exposure (host 3000 belongs to an unrelated local stack).
+      # direct app exposure (3001 avoids the common development port 3000).
       - "127.0.0.1:3001:3080"
     networks:
       - baseline-net

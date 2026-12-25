@@ -1,4 +1,4 @@
-"""Bounded readiness waiter and sanitized status snapshot for aegis-baseline (P6-02.3).
+"""Bounded readiness waiter and sanitized status snapshot for aegis-baseline.
 
 Python standard library only. Keeps project matching scoped to Compose labels so
 hardened `aegis` containers are never confused with `aegis-baseline`.
