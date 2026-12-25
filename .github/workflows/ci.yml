@@ -131,6 +131,7 @@ jobs:
       - name: Report HIGH/CRITICAL image CVEs (advisory)
         continue-on-error: true
         run: |
+          set -o pipefail
           rc=0
           for svc in edge app bastion; do
             out="$RUNNER_TEMP/trivy-reports/aegis-${svc}-ci.txt"
