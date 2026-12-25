@@ -93,7 +93,7 @@ the app listens on **3080** inside its own network namespace, and nothing on thi
 | 5 | [Audit Harness](./phase-05-audit-harness.md) | Dev B | 8h | Done (PR #6) |
 | 6 | [Baseline vs Hardened Evidence](./phase-06-baseline-evidence.md) | Dev B | 5h | In review (branch `dev-b/feat/p06-baseline-evidence`, no PR yet) |
 | 7 | [Observability, Threat Model & Runbook](./phase-07-observability-docs.md) | Dev A | 7h | In progress (PR #9, PR #11) |
-| 8 | [CI, Ansible Path & Release](./phase-08-ci-iac-release.md) | Both | 6h | In progress (PR #15) |
+| 8 | [CI, Ansible Path & Release](./phase-08-ci-iac-release.md) | Both | 6h | Pending |
 
 Dependency order: `1 -> 2`, `1 -> 3`, `2 + 3 -> 5`, `1 -> 4`, `4 + 5 -> 6`, `2..6 -> 7`, `7 -> 8`.
 Phases 2 and 3 run in parallel. Phases 4 and 5 run in parallel.
