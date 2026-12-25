@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Aegis bastion (phase 4): hardened OpenSSH + fail2ban, the only SSH entry point.
-FROM alpine:3.20
+FROM alpine:3.24
 
 # Fail the build if any command in a pipe fails (hadolint DL4006).
 SHELL ["/bin/ash", "-eo", "pipefail", "-c"]

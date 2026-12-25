@@ -72,7 +72,7 @@ How to read a row: **threat -> control -> check -> residual risk**. A check colu
 | T2 | Attacker changes container files to persist | Read-only root filesystem on edge and app, writable `tmpfs` only, `no-new-privileges` | none: **proposed** ISO-04 | The bastion root filesystem is writable (sshd and fail2ban need it) |
 | T3 | Hostile body crashes or confuses the app | Edge 1 MiB cap, app 4 KiB cap, strict JSON schema, unknown fields rejected | HTTP-07 (edge cap); the app cap is covered by app unit tests, not the audit | Low |
 | T4 | Logs edited to hide an attack | Logs on named volumes written by the service user; `escape=json` stops log-line injection | LOG-01 | No integrity protection or off-host copy until the Loki stack (P7-10/P7-11); host root can edit them (A5) |
-| T5 | Poisoned base image or package | Base tags pinned (`alpine:3.20`, `node:22-alpine`, `nginx-unprivileged:1.27-alpine`), zero-dependency Node, hadolint in CI | none yet: **planned** (P8-04 trivy) | Tags are not digests; apk versions are not pinned (`.hadolint.yaml`, DL3018) |
+| T5 | Poisoned base image or package | Base tags pinned (`alpine:3.24`, `node:22-alpine`, `nginx-unprivileged:1.30-alpine`), zero-dependency Node, hadolint in CI | none yet: **planned** (P8-04 trivy) | Tags are not digests; apk versions are not pinned (`.hadolint.yaml`, DL3018) |
 
 ### Repudiation
 

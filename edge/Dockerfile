@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Hardened edge on the unprivileged Nginx image (runs as UID 101, ports 8080/8443).
-FROM nginxinc/nginx-unprivileged:1.27-alpine
+FROM nginxinc/nginx-unprivileged:1.30-alpine
 
 USER root
 # - Drop the stock default.conf: it also listens on 8080 and would answer
