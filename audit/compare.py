@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic baseline-vs-hardened report comparator (Phase 6, P6-07).
+"""Deterministic baseline-vs-hardened report comparator.
 
 Validates a same-run pair of P5 JSON reports against a SHA-256 run receipt
 (`run.json`), enforces all 7 mandatory baseline failures and hardened coverage,
@@ -165,7 +165,7 @@ def _mandatory_evidence_ok(check_id: str, evidence: str) -> bool:
 
 
 def validate_mandatory_baseline_evidence(index: dict[str, p5.CheckResult]) -> None:
-    """Reject infrastructure/timeout/client errors and contradictory values in baseline fails (R10)."""
+    """Reject infrastructure/timeout/client errors and contradictory values in baseline fails."""
     for check_id in sorted(REQUIRED_BASELINE_FAIL_IDS):
         result = index[check_id]
         _require(result.status == "fail", "required failures")
@@ -179,8 +179,8 @@ def validate_mandatory_baseline_evidence(index: dict[str, p5.CheckResult]) -> No
         )
 
 
-def validate_report(report: object, mode: str) -> dict[str, p5.CheckResult]:
-    """Validate one P5 report dict for `mode` ('baseline' or 'hardened')."""
+def validated_results(report: object, mode: str) -> dict[str, p5.CheckResult]:
+    """Check schema, catalogue and recomputed summary before applying verdict gates."""
     _require(isinstance(report, dict), "schema")
     assert isinstance(report, dict)
     _require(
@@ -245,6 +245,14 @@ def validate_report(report: object, mode: str) -> dict[str, p5.CheckResult]:
         "summary",
     )
 
+    return index
+
+
+def validate_report(report: object, mode: str) -> dict[str, p5.CheckResult]:
+    """Validate a report for use in a published evidence pair."""
+    index = validated_results(report, mode)
+    assert isinstance(report, dict)
+    actual_summary = report["summary"]
     if mode == "baseline":
         _require(actual_summary["verdict"] == "FAIL", "baseline verdict")
         validate_mandatory_baseline_evidence(index)

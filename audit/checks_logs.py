@@ -111,6 +111,7 @@ def check_log_02(ctx: AuditContext) -> tuple[str, str]:
     if ctx.auth_request_id not in seen_req_ids:
         return (
             "fail",
+            f"API_TOKEN absent from {len(lines)} inspected edge log line(s); "
             "authenticated POST request_id not found in edge access log (check log flush delay and retry)",
         )
     return "pass", f"API_TOKEN absent from {len(lines)} inspected edge log line(s); auth POST request_id matched"

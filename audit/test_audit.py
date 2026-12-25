@@ -937,7 +937,10 @@ class NetTlsHttpIsoLogTests(unittest.TestCase):
             docker_runner=_make_docker_stub(log_text=json.dumps({"request_id": "req-good-001"}) + "\n"),
             auth_request_id="req-auth-missing",
         )
-        self.assertEqual(checks_logs.check_log_02(missing_auth_row)[0], "fail")
+        status, evidence = checks_logs.check_log_02(missing_auth_row)
+        self.assertEqual(status, "fail")
+        self.assertIn("API_TOKEN absent", evidence)
+        self.assertIn("request_id not found", evidence)
 
 
 class DevAReviewTests(unittest.TestCase):

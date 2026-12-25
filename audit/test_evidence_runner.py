@@ -334,6 +334,31 @@ class EvidenceRunnerTests(unittest.TestCase):
         deps.run_cmd = run
         return er.run_workflow(mode, er.RunnerConfig(repo_root=repo), deps, base_env={})
 
+    def test_failed_hardened_audit_reports_only_summary_and_check_ids(self):
+        for invalid in (False, True):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as tmp:
+                repo = _make_repo(Path(tmp))
+                reports = repo / "reports"
+                (reports / "run.json").write_bytes(b"previous receipt")
+                prior = {p.name: p.read_bytes() for p in reports.iterdir()}
+                payload = _report_json("hardened", changes={"NET-03": "fail", "LOG-01": "skip"},
+                                       evidence_overrides={"NET-03": "sensitive raw evidence"})
+                if invalid:
+                    payload = payload.replace("NET-03", "untrusted-ID")
+                h = _FakeHarness(hardened_audit_rc=1, hardened_audit_json=payload)
+                rc, msg = self.run_round(repo, h)
+                self.assertEqual(rc, 1, msg)
+                self.assertIn("hardened audit returned exit 1", msg)
+                self.assertNotIn("sensitive raw evidence", msg)
+                self.assertNotIn("untrusted-ID", msg)
+                if invalid:
+                    self.assertIn("summary unavailable", msg)
+                else:
+                    self.assertIn("verdict=FAIL score=97/100 pass=32 fail=1 skip=1", msg)
+                    self.assertIn("fail: NET-03", msg)
+                    self.assertIn("skip: LOG-01", msg)
+                self.assertEqual({p.name: p.read_bytes() for p in reports.iterdir()}, prior)
+
     def test_r22_restart_after_interrupted_sweep(self):
         a, b, c = [f"aegis-app-run:20261224t000000z-{n:08x}" for n in range(3)]
         image = "sha256:original"

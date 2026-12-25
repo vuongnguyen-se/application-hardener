@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sequential Phase 6 runner for `baseline` and `evidence` workflows (P6-04..P6-07).
+"""Sequential Phase 6 runner for `baseline` and `evidence` workflows.
 
 Python standard library only. Coordinates:
 1. Strict preflight checks (lock, Docker, Compose, regular-file PKI, ports, leftovers).
@@ -616,6 +616,25 @@ def _retire_app_tags(
         print(f"WARNING: image tag removal unconfirmed, ownership dropped ({tag})", file=sys.stderr)
 
 
+def _hardened_diagnostics(path: Path) -> str:
+    """Expose only validated counts and catalogue IDs, never raw audit output."""
+    try:
+        report = compare.load_json_strict(path.read_bytes())
+        rows = compare.validated_results(report, "hardened")
+    except (OSError, ValueError, TypeError, compare.InvalidPair):
+        return "summary unavailable (missing or invalid after.json)"
+    summary = report["summary"]
+    details = [
+        f"verdict={summary['verdict']} score={summary['score']}/100 "
+        f"pass={summary['pass']} fail={summary['fail']} skip={summary['skip']}"
+    ]
+    for status in ("fail", "skip"):
+        ids = [cid for cid in compare.CATALOG_ORDER if rows[cid].status == status]
+        if ids:
+            details.append(f"{status}: {', '.join(ids)}")
+    return "; ".join(details)
+
+
 def run_workflow(
     mode: str,
     cfg: RunnerConfig,
@@ -800,7 +819,7 @@ def run_workflow(
         score_md = stage_dir / "score.md"
         receipt_path = stage_dir / "run.json"
 
-        # R9: build the shared app image once per run so both stacks run identical bytes/ID.
+        # Build the shared app image once per run so both stacks run identical bytes/ID.
         for tag in (shared_app_tag, restore_tag):
             existing = active_deps.run_cmd(["docker", "image", "ls", "--no-trunc", "-q", tag], sanitized_base, 15.0)
             if existing.error or existing.returncode or existing.stdout.strip():
@@ -843,7 +862,7 @@ def run_workflow(
         baseline_exit_code = 2
         baseline_leaf_sha = ""
         baseline_app_image = ""
-        # Cleanup state machine (R16): not_started | in_progress | verified_clean | failed.
+        # Cleanup state machine: not_started | in_progress | verified_clean | failed.
         cleanup_state = "not_started"
         cleanup_progress: dict[str, bool] = {"down_ok": False}
         cleanup_interrupted = False
@@ -1200,7 +1219,8 @@ def run_workflow(
             if audit_hard.returncode == 2:
                 return fail(2, "hardened audit exited 2 (configuration or runtime error)")
             if audit_hard.returncode != 0:
-                return fail(1, f"hardened audit returned exit {audit_hard.returncode} (expected PASS / exit 0)")
+                return fail(1, f"hardened audit returned exit {audit_hard.returncode} (expected PASS / exit 0); "
+                               f"{_hardened_diagnostics(after_json)}")
             if not after_json.is_file() or not after_md.is_file():
                 return fail(2, "hardened audit did not write both after.json and after.md")
 
@@ -1208,7 +1228,7 @@ def run_workflow(
                 parsed_after = compare.load_json_strict(after_json.read_bytes())
                 compare.validate_report(parsed_after, "hardened")
             except (OSError, compare.InvalidPair) as exc:
-                return fail(1, f"hardened report validation failed ({exc})")
+                return fail(1, f"hardened report validation failed ({exc}); {_hardened_diagnostics(after_json)}")
 
             receipt = {
                 "kind": "evidence_pair",
