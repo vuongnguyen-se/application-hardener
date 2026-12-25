@@ -1,0 +1,50 @@
+# Progress, 25 December 2026 (evening)
+
+Follows the [24 December evening update](progress-261224-2108-phase-06-in-review.md).
+
+## Merged today
+
+| PR | What | Lane |
+|----|------|------|
+| #9 | Decisions, security policy, contributing guide (P7-06, P7-08) | A |
+| #11 | STRIDE threat model mapped to audit IDs (P7-04) | A |
+| #13 | Progress notes after Phases 4 and 5 | A |
+| #15 | CI: hadolint, `nginx -t`, shellcheck, Python compile, audit unit tests (P8-01) | A |
+| #18 | Base images: official `nginx:1.30-alpine-slim` as UID 101, Alpine 3.24, `apk upgrade` at build | A |
+
+PR #18 came from the advisory image scan in PR #17. On the same CI runner, the
+edge went from 78 HIGH/CRITICAL findings (nginx 1.27.5 on Alpine 3.21.3, end of
+life) to 0, and the bastion from 2 to 0. The audit stayed at 100/100 (34/34). SSH
+key login and the fail2ban ban still worked. `nginx-unprivileged` had no build
+with the nginx 1.30.7 HTTP/2 fixes, so the edge now uses the official image and
+sets `USER 101` itself (decision 1 in `docs/DECISIONS.md`).
+
+## Ready to merge (Dev B), re-reviewed at 22:52
+
+- **PR #16, Phase 6 baseline evidence** at `ba83f20`. Both requested changes are done:
+  `main` (with #15 and #18) is merged in, so CI now runs (5/5 green), and P6-01 to
+  P6-08 are ticked, with the phase file set to `done` and plan row 6 set to
+  "Done (PR #16)". The Docker test now skips when Docker Desktop is stopped, and
+  the long README line is wrapped.
+- **PR #17, gitleaks and trivy gates (P8-03, P8-04)** at `b778cb9`. The bastion
+  `DS-0002` exception is now worded as accepted (threat model E4, decision 16).
+  The `edge-baseline/Dockerfile` exception was added for the deliberately root
+  baseline. All 8 CI jobs pass.
+
+Both PRs merge cleanly. Either order works now that #17 carries the baseline
+exception. Merging #17 first means #16's final run also covers the new scans.
+
+## Open
+
+- **PR #12** (edge mounts only its own certificate and key): needs Dev B's review.
+  After #18 it conflicts in `docs/tls.md` and `pki/test-gen-certs.sh` (the Alpine
+  tag lines). Dev A merges `main` into it. Its path change also has to reach the
+  Phase 6 runner preflight once #16 is on `main`.
+- **After #17 merges (Dev A):** set threat model row T5 from "planned" to the
+  trivy jobs. Update plan rows 7 and 8 (7: PRs #9 and #11 merged; 8: in progress).
+  These rows are left alone here because they sit next to row 6, which #16 changes.
+- **Follow-ups agreed in the #17 review:** a unit test that fails if `compose.yaml`
+  loses `read_only`, `cap_drop`, or gains `privileged` (Trivy 0.77 does not scan
+  Compose). Pin `actions/*` by commit SHA.
+- **Next tasks:** Phase 7 (observability, architecture doc, runbook) and Phase 8
+  P8-02 smoke job, Ansible role, release.
