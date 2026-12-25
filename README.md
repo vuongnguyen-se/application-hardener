@@ -67,7 +67,8 @@ The same 34-check audit runs against a deliberately insecure baseline stack
 
 Recorded on 24 Dec 2026 from commit `279457d`, on a clean Linux host (Docker Engine 29.10.2,
 non-root user). The baseline score depends on the host: local datastores on 5432/3306 lower it.
-The improvement was **67 percentage points** against a target of 40. See [`reports/score.md`](./reports/score.md), [`reports/after.md`](./reports/after.md),
+The improvement was **67 percentage points** against a target of 40.
+See [`reports/score.md`](./reports/score.md), [`reports/after.md`](./reports/after.md),
 [`reports/before.md`](./reports/before.md).
 
 ## Plan

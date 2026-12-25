@@ -106,7 +106,15 @@ class EdgeBaselineFixtureTests(unittest.TestCase):
                 timeout=30,
                 check=False,
             )
-            if proc.returncode != 0 and "cannot connect to the docker daemon" in proc.stderr.lower():
+            stderr_lower = proc.stderr.lower()
+            if proc.returncode != 0 and any(
+                marker in stderr_lower
+                for marker in (
+                    "cannot connect to the docker daemon",
+                    "failed to connect to the docker api",
+                    "is the docker daemon running",
+                )
+            ):
                 self.skipTest("docker daemon not available")
             self.assertEqual(proc.returncode, 0, proc.stderr)
             exported = {p.relative_to(out_dir).as_posix() for p in out_dir.rglob("*") if p.is_file()}

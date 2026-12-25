@@ -111,14 +111,14 @@ P1 (A, everyone blocked)
 
 | Done | ID | Task | Est | Deps | Done when | Verify |
 |------|----|------|-----|------|-----------|--------|
-| [ ] | P6-01 | Deliberately insecure `edge-baseline/` config | 1h | P2-09 | Every insecure line labelled with the audit ID it trips | review |
-| [ ] | P6-02 | `compose.baseline.yaml` isolated project + ports 3001 app | 0.75h | P6-01 | `docker ps` shows `aegis-baseline-*` only while running | `up -f compose.baseline.yaml` |
-| [ ] | P6-03 | Baseline-mode expectation tables in audit | 0.5h | P5-07 | Same catalogue, baseline fails intended IDs | `before.json` |
-| [ ] | P6-04 | `aegis.ps1 baseline` with guaranteed teardown | 0.75h | P6-02 | Failure path still tears baseline down | break a check, run, `docker ps` |
-| [ ] | P6-05 | `reports/before.json` captured | 0.5h | P6-03, P6-04 | HDR-01, TLS-01/02, NET-02, HTTP-01/04, HDR-08 fail | inspect JSON |
-| [ ] | P6-06 | `reports/after.json` verdict PASS | 0.25h | P5-07 | No critical/high failure | inspect JSON |
-| [ ] | P6-07 | `audit/compare.py` -> `reports/score.md` deterministic | 0.5h | P6-05, P6-06 | Two runs differ only by timestamp | `git diff` |
-| [ ] | P6-08 | README evidence block + `docs/BASELINE.md` | 0.5h | P6-07 | Numbers copied from generated report, lab-only warning | review |
+| [x] | P6-01 | Deliberately insecure `edge-baseline/` config | 1h | P2-09 | Every insecure line labelled with the audit ID it trips | review |
+| [x] | P6-02 | `compose.baseline.yaml` isolated project + ports 3001 app | 0.75h | P6-01 | `docker ps` shows `aegis-baseline-*` only while running | `up -f compose.baseline.yaml` |
+| [x] | P6-03 | Baseline-mode expectation tables in audit | 0.5h | P5-07 | Same catalogue, baseline fails intended IDs | `before.json` |
+| [x] | P6-04 | `aegis.ps1 baseline` with guaranteed teardown | 0.75h | P6-02 | Failure path still tears baseline down | break a check, run, `docker ps` |
+| [x] | P6-05 | `reports/before.json` captured | 0.5h | P6-03, P6-04 | HDR-01, TLS-01/02, NET-02, HTTP-01/04, HDR-08 fail | inspect JSON |
+| [x] | P6-06 | `reports/after.json` verdict PASS | 0.25h | P5-07 | No critical/high failure | inspect JSON |
+| [x] | P6-07 | `audit/compare.py` -> `reports/score.md` deterministic | 0.5h | P6-05, P6-06 | Two runs differ only by timestamp | `git diff` |
+| [x] | P6-08 | README evidence block + `docs/BASELINE.md` | 0.5h | P6-07 | Numbers copied from generated report, lab-only warning | review |
 
 ### Phase 7 - Observability, Threat Model & Runbook (Dev A, 7h)
 

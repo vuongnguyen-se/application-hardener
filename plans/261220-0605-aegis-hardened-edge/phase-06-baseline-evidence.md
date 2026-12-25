@@ -1,6 +1,6 @@
 ---
 title: "Phase 6: Baseline vs Hardened Evidence"
-status: todo
+status: done
 ---
 
 # Phase 6: Baseline vs Hardened Evidence
@@ -73,14 +73,14 @@ the README gets a short evidence table. This is the main portfolio artifact.
 
 ## Todo
 
-- [ ] P6-01 `edge-baseline/` deliberately insecure config with control-by-control comments
-- [ ] P6-02 `compose.baseline.yaml` isolated project + ports 8080/8443/3001
-- [ ] P6-03 Audit `--mode baseline` expectations
-- [ ] P6-04 `aegis.ps1 baseline` with guaranteed teardown
-- [ ] P6-05 `reports/before.json` shows the expected failures
-- [ ] P6-06 `reports/after.json` verdict PASS
-- [ ] P6-07 `audit/compare.py` -> `reports/score.md` (deterministic)
-- [ ] P6-08 README evidence block + `docs/BASELINE.md`
+- [x] P6-01 `edge-baseline/` deliberately insecure config with control-by-control comments
+- [x] P6-02 `compose.baseline.yaml` isolated project + ports 8080/8443/3001
+- [x] P6-03 Audit `--mode baseline` expectations
+- [x] P6-04 `aegis.ps1 baseline` with guaranteed teardown
+- [x] P6-05 `reports/before.json` shows the expected failures
+- [x] P6-06 `reports/after.json` verdict PASS
+- [x] P6-07 `audit/compare.py` -> `reports/score.md` (deterministic)
+- [x] P6-08 README evidence block + `docs/BASELINE.md`
 
 ## Success Criteria (mechanical)
 
