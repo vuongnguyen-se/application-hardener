@@ -25,6 +25,14 @@ only the changes since that note are listed here.
   - Teardown, Ctrl-C recovery and a deterministic `score.md` were all confirmed.
   - On Windows the baseline works, but the hardened audit fails here because of local Postgres
     and MySQL services on 5432 and 3306 (NET-03). That is a host issue.
+- 22:29: pushed the README evidence section and the generated reports on
+  `dev-a/docs/p06-readme-evidence` for Dev B (issue #14 comment).
+- 23:38: fixed 3 of Dev B's 4 points on PR #9 (`a89796f` unprotected-main wording, `f4cf1ce` both
+  owners on shared files, `f2c74ca` decision 14 pending link), replied and re-requested review.
+  The High item (private reporting channel) waits for a repo admin to enable private
+  vulnerability reporting.
+
+Checked 25 Dec 10:26: no activity from Dev B overnight; private reporting is still off.
 
 ## Where things are
 
@@ -46,7 +54,8 @@ Task board: unchanged at 33/70 ticked on `main`. P6-01..07 are done in code but 
 
 ### Dev A
 1. Review the Phase 6 PR when it opens.
-2. Fix the PR #9 items. The private reporting setting still needs a repo admin.
+2. PR #9: 3 of 4 items fixed. The last one needs private vulnerability reporting enabled
+   (Settings, then Security), then a `SECURITY.md` edit.
 3. Push the CI workflow from the other device.
 
 ## Decisions
