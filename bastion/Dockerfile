@@ -1,11 +1,14 @@
 # syntax=docker/dockerfile:1
 # Aegis bastion (phase 4): hardened OpenSSH + fail2ban, the only SSH entry point.
-FROM alpine:3.20
+FROM alpine:3.24
 
 # Fail the build if any command in a pipe fails (hadolint DL4006).
 SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
 
-RUN apk add --no-cache openssh-server openssh-keygen fail2ban iptables tini \
+# apk upgrade: also patch packages that come with the base image (busybox, musl,
+# libssl), not only the ones installed here.
+RUN apk upgrade --no-cache \
+    && apk add --no-cache openssh-server openssh-keygen fail2ban iptables tini \
     # Alpine's package enables its own sshd jail on /var/log/messages; ours replaces it.
     && rm -f /etc/fail2ban/jail.d/alpine-ssh.conf \
     # ops: UID 1000, no usable password. '*' (not '!'): without PAM, Alpine's sshd

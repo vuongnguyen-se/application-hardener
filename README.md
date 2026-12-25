@@ -39,7 +39,7 @@ Linux/WSL: `make up`, `make ps`, `make logs SVC=edge`, `make down` (mirror of `a
 
 | Container | Published on host | Notes |
 |-----------|-------------------|-------|
-| `aegis-edge` | `127.0.0.1:8080`, `127.0.0.1:8443` | `nginx-unprivileged`; 8080 only redirects (308) to HTTPS 8443, which proxies `/api/` to `app:3080` |
+| `aegis-edge` | `127.0.0.1:8080`, `127.0.0.1:8443` | Nginx as non-root UID 101; 8080 only redirects (308) to HTTPS 8443, which proxies `/api/` to `app:3080` |
 | `aegis-app` | - (internal only) | `node:22-alpine`, non-root, `/api/health` |
 | `aegis-bastion` | `127.0.0.1:2222` | OpenSSH key-only login as `ops`; fail2ban bans brute force; no internet egress |
 

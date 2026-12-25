@@ -127,11 +127,11 @@ P1 (A, everyone blocked)
 | [ ] | P7-01 | `audit/logwatch.py` -> `reports/traffic.md` | 1h | P6-06 | 6 sections with non-zero data, no PII claim | `.\aegis.ps1 traffic` |
 | [ ] | P7-02 | `aegis.ps1 traffic` + enriched `status` | 0.5h | P7-01 | One screen: health, cert days, banaction, last verdict | `.\aegis.ps1 status` |
 | [ ] | P7-03 | `docs/ARCHITECTURE.md` + Mermaid + trust boundaries | 1h | P6-08 | Renders clean, matches compose exactly | Mermaid render |
-| [ ] | P7-04 | `docs/THREAT-MODEL.md` STRIDE -> control -> check ID | 1h | P5-06 | Every control has check ID or "accepted" + residual risk | grep check IDs |
+| [x] | P7-04 | `docs/THREAT-MODEL.md` STRIDE -> control -> check ID | 1h | P5-06 | Every control has check ID or "accepted" + residual risk | grep check IDs |
 | [ ] | P7-05 | `docs/RUNBOOK.md` with 8 **executed** procedures | 1.25h | P4-08, P6-06 | Real outputs pasted, no TBD | review |
-| [ ] | P7-06 | `docs/DECISIONS.md` ADRs | 0.5h | - | 8 decisions with consequences | review |
+| [x] | P7-06 | `docs/DECISIONS.md` ADRs | 0.5h | - | 8 decisions with consequences | review |
 | [ ] | P7-07 | `docs/DOCKER-UFW.md` gotcha + local proof | 0.5h | P6-06 | Explains `DOCKER-USER`, shows only-edge-publishes evidence | review |
-| [ ] | P7-08 | `SECURITY.md` + `CONTRIBUTING.md` | 0.25h | - | Ownership matrix, PR checklist, lab disclaimer | review |
+| [x] | P7-08 | `SECURITY.md` + `CONTRIBUTING.md` | 0.25h | - | Ownership matrix, PR checklist, lab disclaimer | review |
 | [ ] | P7-09 | README final pass | 0.5h | P7-03...08 | 5-command quickstart works from clean clone | fresh clone test |
 | [ ] | P7-10 | `compose.observability.yaml`: Loki + Promtail (volume-only, no socket) + Grafana provisioning + dashboard, `--profile obs` | 1h | P7-01 | Loki healthy; no `docker.sock` mount | `docker compose --profile obs config -q` |
 | [ ] | P7-11 | `aegis.ps1 obs-up/obs-down/obs-status` + smoke the stack | 0.5h | P7-10 | Loki query returns nginx lines; "Aegis edge" dashboard shows the 429 spike | `http://127.0.0.1:3002` + Loki API |
@@ -140,7 +140,7 @@ P1 (A, everyone blocked)
 
 | Done | ID | Task | Est | Deps | Owner | Done when | Verify |
 |------|----|------|-----|------|-------|-----------|--------|
-| [ ] | P8-01 | `.hadolint.yaml` + CI lint jobs (hadolint, nginx -t, shellcheck, py) | 1h | P7-09 | A | CI green | Actions log |
+| [x] | P8-01 | `.hadolint.yaml` + CI lint jobs (hadolint, nginx -t, shellcheck, py) | 1h | P7-09 | A | CI green | Actions log |
 | [ ] | P8-02 | CI `smoke`: compose up -> audit -> artifact upload -> verdict gate | 1h | P8-01 | A | Failure on removed HSTS; artifacts always uploaded | test PR |
 | [ ] | P8-03 | `gitleaks` config + fixture allowlist scoped to path | 0.5h | P8-01 | B | 0 findings, allowlist reviewed | `gitleaks detect --no-git -v` |
 | [ ] | P8-04 | `trivy config` gate HIGH/CRITICAL | 0.5h | P8-01 | B | Gate passes, image scan advisory | Actions log |

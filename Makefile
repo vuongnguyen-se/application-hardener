@@ -3,7 +3,7 @@ SHELL := /bin/sh
 COMPOSE_FILE ?= compose.yaml
 DC := docker compose -f $(COMPOSE_FILE)
 # $(call gen_certs,<flags>): run pki/gen-certs.sh in alpine (host needs no openssl).
-gen_certs = docker run --rm -v "$(CURDIR)/pki:/pki" alpine:3.20 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh $(1)"
+gen_certs = docker run --rm -v "$(CURDIR)/pki:/pki" alpine:3.24 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh $(1)"
 
 ENV_FILE := .env
 PYTHON ?= python3

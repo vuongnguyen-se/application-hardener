@@ -1,7 +1,7 @@
 #!/bin/sh
 # Regression checks for pki/ensure-keys.sh and `make up` ordering. Each case runs
 # on a scratch copy, so the real pki/out is never touched. Run (Windows or Linux):
-#   docker run --rm -v "<repo>:/src:ro" alpine:3.20 sh -c "apk add -q openssh-keygen make >/dev/null && sh /src/pki/test-ensure-keys.sh"
+#   docker run --rm -v "<repo>:/src:ro" alpine:3.24 sh -c "apk add -q openssh-keygen make >/dev/null && sh /src/pki/test-ensure-keys.sh"
 set -u
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"

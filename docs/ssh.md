@@ -151,7 +151,7 @@ Regression tests (each runs on scratch copies; the real `pki\out` is not touched
 
 ```powershell
 # Linux path: make + ensure-keys.sh, including the non-root and restart cases
-docker run --rm -v "${PWD}:/src:ro" alpine:3.20 sh -c "apk add -q openssh-keygen make >/dev/null && sh /src/pki/test-ensure-keys.sh"
+docker run --rm -v "${PWD}:/src:ro" alpine:3.24 sh -c "apk add -q openssh-keygen make >/dev/null && sh /src/pki/test-ensure-keys.sh"
 # Windows path: aegis.ps1 keys
 powershell -ExecutionPolicy Bypass -File pki\test-keys.ps1
 ```
