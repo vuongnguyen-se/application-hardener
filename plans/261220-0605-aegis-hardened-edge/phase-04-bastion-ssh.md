@@ -1,6 +1,6 @@
 ---
 title: "Phase 4: Bastion & SSH Hardening"
-status: in-review
+status: done
 ---
 
 # Phase 4: Bastion & SSH Hardening
