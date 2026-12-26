@@ -95,6 +95,7 @@ Paste into every PR (also in `.github/pull_request_template.md`):
 |---|---|---|
 | `lint-docker`, `lint-nginx`, `lint-sh`, `lint-py` | yes | hadolint, `nginx -t` on both configs, shellcheck, Python compile |
 | `test-audit` | yes | Audit unit tests |
+| `ansible` | yes | Lint the role and check the playbook syntax |
 | `secrets`, `misconfig` | yes | gitleaks on the full history; trivy config, failing on HIGH/CRITICAL |
 | `smoke` | yes | Starts the stack, runs the audit (must be PASS 34/34), then the baseline vs hardened evidence |
 | `images` | no | trivy image scan, report only |
@@ -103,7 +104,7 @@ Paste into every PR (also in `.github/pull_request_template.md`):
 image cache, so every image is rebuilt from the base images as they are that day. A new base
 image that breaks a control fails `smoke`. The weekly run (and a manual run from the Actions
 tab) adds `fresh-clone`: a plain `git clone` into an empty folder, then the README's Linux
-quickstart, run exactly as written, must end with an audit PASS. If any blocking job fails, the
+quickstart at the triggering commit must pass all 34 checks. If a blocking job fails on schedule, the
 `weekly-report` job opens an issue titled **Weekly CI run failed**, or comments on it if one is
 already open. Fix the cause, re-run the workflow by hand, and close the issue once it is green.
 

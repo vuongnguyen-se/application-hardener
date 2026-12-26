@@ -215,7 +215,9 @@ jobs:
     steps:
       # A plain git clone instead of actions/checkout: this is what a new user does.
       - name: Clone the repository into an empty folder
-        run: git clone --quiet --depth 1 --branch "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$RUNNER_TEMP/fresh"
+        run: |
+          git clone --quiet "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$RUNNER_TEMP/fresh"
+          git -C "$RUNNER_TEMP/fresh" checkout --quiet --detach "$GITHUB_SHA"
       - name: Run the Linux quickstart from README.md exactly as written
         working-directory: ${{ runner.temp }}/fresh
         run: |
@@ -235,8 +237,12 @@ jobs:
         run: |
           python3 - <<'EOF'
           import json, sys
-          summary = json.load(open("reports/after.json", encoding="utf-8"))["summary"]
+          report = json.load(open("reports/after.json", encoding="utf-8"))
+          summary = report["summary"]
+          results = report["results"]
           print(f"verdict={summary['verdict']} score={summary['score']}")
+          if len({row["id"] for row in results}) != 34 or any(row["status"] != "pass" for row in results):
+              sys.exit("Expected all 34 checks to pass")
           sys.exit(0 if summary["verdict"] == "PASS" else 1)
           EOF
       - name: Container logs on failure
@@ -246,7 +252,7 @@ jobs:
 
   weekly-report:
     name: weekly-report (issue on failure)
-    needs: [lint-docker, lint-nginx, lint-sh, lint-py, test-audit, secrets, misconfig, smoke, fresh-clone]
+    needs: [lint-docker, lint-nginx, lint-sh, lint-py, test-audit, ansible, secrets, misconfig, smoke, fresh-clone]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
