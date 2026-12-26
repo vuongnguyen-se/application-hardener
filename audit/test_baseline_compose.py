@@ -136,10 +136,7 @@ class BaselineComposeIsolationTests(unittest.TestCase):
         edge_vols = _extract_service_list_items(self.text, "edge-baseline", "volumes")
         self.assertEqual(
             edge_vols,
-            [
-                "./pki/out/edge.crt:/etc/nginx/pki/edge.crt:ro",
-                "./pki/out/edge.key:/etc/nginx/pki/edge.key:ro",
-            ],
+            ["./pki/out/edge:/etc/nginx/pki:ro"],
         )
         self.assertEqual(_extract_service_list_items(self.text, "app", "volumes"), [])
 

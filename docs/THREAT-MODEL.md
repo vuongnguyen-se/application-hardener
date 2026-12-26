@@ -23,7 +23,7 @@ How to read a row: **threat -> control -> check -> residual risk**. A check colu
 | AS1 | `API_TOKEN` | `.env` on the host, app container environment | Anyone holding it can write to the API |
 | AS2 | App data (items) | App memory, max 500 items, lost on restart | Integrity of the only stateful API |
 | AS3 | Lab CA private key | `pki/out/ca.key` on the host (git-ignored) | Can mint certificates every lab client trusts |
-| AS4 | Edge TLS key | `pki/out/edge.key`, mounted read-only into the edge | Lets an attacker impersonate the edge |
+| AS4 | Edge TLS key | `pki/out/edge/edge.key`; the edge mounts only `pki/out/edge/`, read-only | Lets an attacker impersonate the edge |
 | AS5 | `ops` SSH private key | `pki/out/id_ed25519` on the host | The only way into the bastion |
 | AS6 | Bastion host key | `bastion-hostkeys` volume | Lets clients detect a fake bastion |
 | AS7 | Logs | `edge-logs` and `bastion-logs` volumes | Evidence for incidents and for the audit |
@@ -61,7 +61,7 @@ How to read a row: **threat -> control -> check -> residual risk**. A check colu
 | S2 | Downgrade to plain HTTP | 8080 answers only `308` to `https://$host:8443`; HSTS 2 years | HTTP-01, HDR-01 | The first request before HSTS is cached is plain; only reachable from the host |
 | S3 | Caller forges API access | Bearer token, SHA-256 + `timingSafeEqual`; the app refuses to start with a short, blank or placeholder token | HTTP-06 (no token, invalid token, valid token) | One shared static token, no expiry or per-user identity (A1) |
 | S4 | Client fakes its IP with `X-Forwarded-For` | Edge overwrites `X-Forwarded-For` with `$remote_addr`; app trusts the header only behind `TRUST_PROXY` | none: **accepted** (ADR 14) | Any `app-net` peer (edge, bastion) can set any client IP. Impact: wrong IP in app responses and logs only |
-| S5 | Attacker logs in as `ops` | Key-only ed25519, `AllowUsers ops`, no root, no password, `MaxAuthTries 3`, fail2ban | NET-04 (SSH-2.0 banner), LOG-03 (jail active); key-only config: **proposed** NET-05 | Anyone who can read the `ops` private key gets in: see [F1](#f1-the-edge-can-read-the-ops-ssh-private-key-high-on-windows-hosts) |
+| S5 | Attacker logs in as `ops` | Key-only ed25519, `AllowUsers ops`, no root, no password, `MaxAuthTries 3`, fail2ban | NET-04 (SSH-2.0 banner), LOG-03 (jail active); key-only config: **proposed** NET-05 | Anyone who can read the `ops` private key gets in; the edge can no longer read it ([F1](#f1-the-edge-can-read-the-ops-ssh-private-key-high-on-windows-hosts), fixed) |
 | S6 | Fake bastion collects operator sessions | Persistent ed25519 host key, pinned in `pki/out/known_hosts` by `aegis.ps1 ssh` | none: **accepted** | Operators who bypass `aegis.ps1 ssh` must check the fingerprint themselves ([ssh.md](ssh.md)) |
 
 ### Tampering
@@ -91,7 +91,7 @@ How to read a row: **threat -> control -> check -> residual risk**. A check colu
 | I4 | Token written to logs | The app never logs the header; the edge log format has no `Authorization` field | LOG-02 | Low |
 | I5 | Token read from the container | none: env var by design | none: **accepted** (A1) | `docker inspect` and `/proc/1/environ` show it to host admins and to code running in the app |
 | I6 | Browser leaks: sniffing, framing, referrer, cross-origin | Security headers snippet on every response | HDR-02, HDR-03, HDR-04, HDR-05, HDR-06, HDR-07 | Low: the API serves no HTML |
-| I7 | Lab private keys exposed to a container | The edge needs only `edge.crt` and `edge.key` | none: **proposed** ISO-06 | **Open: see [F1](#f1-the-edge-can-read-the-ops-ssh-private-key-high-on-windows-hosts)** |
+| I7 | Lab private keys exposed to a container | Both edges (hardened and baseline) mount only `pki/out/edge/`, which holds just `edge.crt` and `edge.key`; `pki/test-gen-certs.sh` checks that folder holds nothing else | none: **proposed** ISO-06 | Low: fixed, see [F1](#f1-the-edge-can-read-the-ops-ssh-private-key-high-on-windows-hosts) |
 | I8 | Services reachable from outside the host | Every port published on `127.0.0.1`; app and datastores never published | NET-01, NET-02, NET-03 | Low |
 
 ### Denial of service
@@ -111,7 +111,7 @@ How to read a row: **threat -> control -> check -> residual risk**. A check colu
 |---|---|---|---|---|
 | E1 | Root or escape from the edge or app | Non-root (`101`, `node`), `cap_drop: ALL`, `no-new-privileges`, read-only root | none: **proposed** ISO-04 | Shared host kernel (A5) |
 | E2 | Compromised app calls out to the internet | `app-net` is `internal: true` with `gateway_mode_ipv4: isolated` | ISO-02, NET-02; ISO-01 and ISO-03 prove the bastion-to-app and edge-to-app paths still work | The app can still reach the edge and the bastion's port 22 on `app-net` (verified); it holds no SSH key |
-| E3 | Compromised edge moves to the bastion | Bastion is key-only | NET-04, LOG-03 | **Open: see [F1](#f1-the-edge-can-read-the-ops-ssh-private-key-high-on-windows-hosts)** |
+| E3 | Compromised edge moves to the bastion | Bastion is key-only; the edge cannot read the `ops` key | NET-04, LOG-03 | The edge can still reach `bastion:22` on `app-net`, but without a key ([F1](#f1-the-edge-can-read-the-ops-ssh-private-key-high-on-windows-hosts), fixed) |
 | E4 | Bastion used as a route to the internet | iptables egress lock in `bastion/entrypoint.sh` | none: **proposed** ISO-05 | sshd and fail2ban run as root inside the container, with 9 capabilities including `NET_ADMIN` (ADR 16) |
 | E5 | Dangerous HTTP methods | Only `GET`, `HEAD` and `POST` pass; the rest get 405 | HTTP-04 | Low |
 | E6 | SSH forwarding turns the bastion into a tunnel | `AllowTcpForwarding no`, `AllowAgentForwarding no`, `PermitTunnel no`, `X11Forwarding no` | none: **proposed** NET-05 | Operators reach the app from a bastion shell, not through tunnels |
@@ -148,9 +148,10 @@ Chain: compromised edge -> read `id_ed25519` -> SSH to `bastion:22` over `app-ne
 On Linux, the key is `0600` and owned by the host user, so UID 101 can't read it; the over-wide
 mount is still a least-privilege violation there.
 
-**Fix (planned PR, Lane A):** give the edge only what it needs: move the edge's files into
-their own folder (for example `pki/out/edge/`) and mount just that, or move the SSH files out of
-`pki/out`. Optionally, make sshd accept connections from `mgmt-net` only. Add check ISO-06.
+**Fixed (PR #12):** the edge's certificate and key now live in `pki/out/edge/`, and both the
+hardened and the baseline edge mount only that folder (`./pki/out/edge:/etc/nginx/pki:ro`).
+`gen-certs.sh` moves a leaf from the old place into the folder once, without rotating it. Still
+open: sshd accepts connections from `app-net` as well as `mgmt-net`, and check ISO-06 is proposed.
 
 ### F2. Every client shares one source IP (medium)
 
