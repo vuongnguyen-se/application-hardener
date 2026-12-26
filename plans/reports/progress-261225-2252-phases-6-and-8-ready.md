@@ -48,3 +48,13 @@ exception. Merging #17 first means #16's final run also covers the new scans.
   Compose). Pin `actions/*` by commit SHA.
 - **Next tasks:** Phase 7 (observability, architecture doc, runbook) and Phase 8
   P8-02 smoke job, Ansible role, release.
+
+## Morning check, 26 December 09:49
+
+Nothing changed overnight: no new commits, reviews or merges since 25 December
+22:52. PR #16 (`ba83f20`) and PR #17 (`b778cb9`) are still green and mergeable,
+and they still show "changes requested" until Dev A approves. PR #12 and this
+PR (#19) still wait for Dev B's review. Issue #14 closes when #16 merges.
+
+Order for today: approve and merge #17, then #16. After that, Dev A updates
+threat model row T5 and plan rows 7 and 8, and merges `main` into #12.
