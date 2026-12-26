@@ -71,6 +71,13 @@ The improvement was **67 percentage points** against a target of 40.
 See [`reports/score.md`](./reports/score.md), [`reports/after.md`](./reports/after.md),
 [`reports/before.md`](./reports/before.md).
 
+## Operating it
+
+- How the pieces fit: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)
+- What to do when something breaks: [`docs/RUNBOOK.md`](./docs/RUNBOOK.md)
+- Why published ports skip UFW, and how Aegis avoids it: [`docs/DOCKER-UFW.md`](./docs/DOCKER-UFW.md)
+- Threats and the check that covers each: [`docs/THREAT-MODEL.md`](./docs/THREAT-MODEL.md)
+
 ## Plan
 
 - Plan index: [`plans/261220-0605-aegis-hardened-edge/plan.md`](./plans/261220-0605-aegis-hardened-edge/plan.md)
