@@ -21,20 +21,25 @@ Look for HTTP 200, `"status":"ok"`, HSTS and Content-Security-Policy.
 The client trusts the lab CA for this request. The edge forwards the request
 to port 3080 on the internal network.
 
-## 0:40–1:05 · Check operator access
+## 0:40–1:15 · Check operator access and the SSH jail
 
 ```sh
 ssh -i pki/out/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=accept-new -p 2222 ops@127.0.0.1 id -un
+docker exec aegis-bastion fail2ban-client set sshd banip 192.0.2.44
+docker exec aegis-bastion fail2ban-client status sshd
+docker exec aegis-bastion fail2ban-client set sshd unbanip 192.0.2.44
 docker exec aegis-bastion fail2ban-client status sshd
 ```
 
-The login returns `ops`. Read the jail's log source and current ban count.
-Zero means the jail has no active bans. Check the action in the next step.
-The `aegis-log` fallback records decisions without blocking connections.
+The login returns `ops`. Use the documentation address `192.0.2.44` in an empty lab
+jail. Watch it appear in the banned list and then disappear. This administrative
+test exercises the jail's state changes. Automatic detection of failed logins
+and packet blocking need separate verification. The `aegis-log` fallback only
+records decisions. Check the action in the next step.
 
-![The sshd jail reads auth.log and reports zero active bans](demo/jail.png)
+![The sshd jail shows one administrative ban for 192.0.2.44](demo/jail.png)
 
-## 1:05–1:45 · Read the audit
+## 1:15–1:45 · Read the audit
 
 ```sh
 make audit
@@ -77,6 +82,8 @@ The gain was **67 percentage points**, above the 40-point target. The score
 covers the checks listed in [the audit](AUDIT.md). See [the baseline guide](BASELINE.md)
 for host-dependent results and interrupted runs. Finish with `make down` when done.
 
-The [Ubuntu rehearsal](https://github.com/vuongnguyen-se/application-hardener/actions/runs/51970636915)
-took 72 seconds for the automated steps. The screenshots show the captured
-PowerShell output, jail output and report excerpt rendered for readability.
+The [first Ubuntu rehearsal](https://github.com/vuongnguyen-se/application-hardener/actions/runs/51970636915)
+provided the PowerShell and report captures. The [second rehearsal](https://github.com/vuongnguyen-se/application-hardener/actions/runs/51971420318)
+included the jail capture and verified the active ban count returned to zero.
+It took 70 seconds for the automated steps. The screenshots show captured
+command output rendered for readability.
