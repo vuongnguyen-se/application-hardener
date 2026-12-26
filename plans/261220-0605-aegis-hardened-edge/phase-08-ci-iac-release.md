@@ -99,7 +99,7 @@ release with a demo script and screenshots.
 ## Todo
 
 - [x] P8-01 `.hadolint.yaml` + `ci.yml` lint jobs
-- [ ] P8-02 `smoke` job with audit + artifact upload + verdict gate
+- [x] P8-02 `smoke` job with audit + artifact upload + verdict gate
 - [ ] P8-03 `gitleaks` config with justified fixture allowlist
 - [ ] P8-04 `trivy config` gate (HIGH/CRITICAL)
 - [ ] P8-05 Ansible role `hardened_web` (ufw, sshd, nginx, tls, sysctl, updates, fail2ban)

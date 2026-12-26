@@ -141,7 +141,7 @@ P1 (A, everyone blocked)
 | Done | ID | Task | Est | Deps | Owner | Done when | Verify |
 |------|----|------|-----|------|-------|-----------|--------|
 | [x] | P8-01 | `.hadolint.yaml` + CI lint jobs (hadolint, nginx -t, shellcheck, py) | 1h | P7-09 | A | CI green | Actions log |
-| [ ] | P8-02 | CI `smoke`: compose up -> audit -> artifact upload -> verdict gate | 1h | P8-01 | A | Failure on removed HSTS; artifacts always uploaded | test PR |
+| [x] | P8-02 | CI `smoke`: compose up -> audit -> artifact upload -> verdict gate | 1h | P8-01 | A | Failure on removed HSTS; artifacts always uploaded | test PR |
 | [ ] | P8-03 | `gitleaks` config + fixture allowlist scoped to path | 0.5h | P8-01 | B | 0 findings, allowlist reviewed | `gitleaks detect --no-git -v` |
 | [ ] | P8-04 | `trivy config` gate HIGH/CRITICAL | 0.5h | P8-01 | B | Gate passes, image scan advisory | Actions log |
 | [ ] | P8-05 | Ansible role `hardened_web` (ufw, sshd, nginx, tls, sysctl, updates, fail2ban) | 1.5h | P7-09 | A | `ansible-lint` + `--syntax-check` pass | CI `ansible` job |
