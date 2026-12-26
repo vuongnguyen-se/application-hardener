@@ -58,3 +58,22 @@ PR (#19) still wait for Dev B's review. Issue #14 closes when #16 merges.
 
 Order for today: approve and merge #17, then #16. After that, Dev A updates
 threat model row T5 and plan rows 7 and 8, and merges `main` into #12.
+
+## Update, 26 December 12:45
+
+Dev A approved and merged PR #17 (`8dc2f95`) and then PR #16 (`e7195d9`). All 8
+CI jobs pass on `main` at `e7195d9`. Tasks now stand at 56 of 70 ticked.
+
+Done in this PR after the merges:
+
+- Threat model row T5 now names the CI checks: `misconfig` (trivy config, fails
+  on HIGH/CRITICAL) and `images` (trivy image scan, advisory only). Its residual
+  risk adds that a new image CVE does not fail the build and that trivy does not
+  read `compose.yaml`.
+- Plan row 7: in progress, PRs #9 and #11 merged. Plan row 8: in progress, PRs
+  #15 and #17 merged.
+- P8-03 and P8-04 ticked in `TASKS.md`.
+
+Still open: issue #14 (the Phase 6 review) did not close on its own because PR
+#16 did not link it; it can be closed now. Next for Dev A: merge `main` into
+PR #12 and carry its certificate path change into the Phase 6 runner preflight.
