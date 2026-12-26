@@ -34,10 +34,10 @@ a `skip` for final sign-off.
 | NET-04 | NET | high | `bastion` omitted in baseline vs `compose.yaml` `127.0.0.1:2222:22` | `fail`: bastion SSH absent (`2222` refused; baseline rule) | `pass`: `aegis-bastion` owns `127.0.0.1:2222->22/tcp` with `SSH-2.0-` banner | Inconclusive TCP probe or Docker unavailable to confirm owner |
 | TLS-01 | TLS | high | `edge-baseline/nginx.conf` `ssl_protocols` + `DEFAULT:@SECLEVEL=0` vs `edge/nginx.conf` `TLSv1.2 TLSv1.3` | **mandatory** `fail`: TLS 1.0 handshake accepted | `pass`: TLS 1.0 refused with protocol-version alert | None for baseline sign-off (**mandatory**); OpenSSL client unsupported/EOF skips only in non-mandatory diagnostics |
 | TLS-02 | TLS | high | `edge-baseline/nginx.conf` `ssl_protocols` + `DEFAULT:@SECLEVEL=0` vs `edge/nginx.conf` `TLSv1.2 TLSv1.3` | **mandatory** `fail`: TLS 1.1 handshake accepted | `pass`: TLS 1.1 refused with protocol-version alert | None for baseline sign-off (**mandatory**); OpenSSL client unsupported/EOF skips only in non-mandatory diagnostics |
-| TLS-03 | TLS | critical | Both mount `pki/out/edge.crt` and `edge.key` read-only | `pass`: TLS 1.2 handshake succeeds (same leaf) | `pass`: TLS 1.2 handshake succeeds with ECDHE AEAD cipher | Client lacks TLS 1.2 support (critical skip makes the verdict `FAIL`) |
+| TLS-03 | TLS | critical | Both mount `pki/out/edge/` (only `edge.crt` and `edge.key`) read-only | `pass`: TLS 1.2 handshake succeeds (same leaf) | `pass`: TLS 1.2 handshake succeeds with ECDHE AEAD cipher | Client lacks TLS 1.2 support (critical skip makes the verdict `FAIL`) |
 | TLS-04 | TLS | high | Both enable `TLSv1.3` with the same leaf | `pass`: TLS 1.3 handshake succeeds (same leaf) | `pass`: TLS 1.3 handshake succeeds | Client lacks TLS 1.3 support |
-| TLS-05 | TLS | high | Shared `pki/out/edge.crt` + `pki/out/ca.crt` | `pass`: verifies against lab CA for `localhost` and `aegis.local` | `pass`: verifies against lab CA for `localhost` and `aegis.local` | Missing CA file |
-| TLS-06 | TLS | medium | Shared leaf SPKI and expiry in `pki/out/edge.crt` | `pass`: same leaf validity (>= 14d) and key strength | `pass`: same leaf validity (>= 14d) and key strength | No leaf certificate DER captured |
+| TLS-05 | TLS | high | Shared `pki/out/edge/edge.crt` + `pki/out/ca.crt` | `pass`: verifies against lab CA for `localhost` and `aegis.local` | `pass`: verifies against lab CA for `localhost` and `aegis.local` | Missing CA file |
+| TLS-06 | TLS | medium | Shared leaf SPKI and expiry in `pki/out/edge/edge.crt` | `pass`: same leaf validity (>= 14d) and key strength | `pass`: same leaf validity (>= 14d) and key strength | No leaf certificate DER captured |
 | HDR-01 | HDR | high | `edge-baseline/nginx.conf` (omits HSTS) vs `edge/snippets/security-headers.conf` | **mandatory** `fail`: `Strict-Transport-Security` absent | `pass`: `max-age>=15552000` on every HTTPS response | None for baseline sign-off (**mandatory**); missing HTTPS observations in offline runs |
 | HDR-02 | HDR | high | `edge-baseline/nginx.conf` (omits CSP) vs `security-headers.conf` | `fail`: `Content-Security-Policy` absent | `pass`: `default-src 'none'` on every HTTPS response | No HTTPS responses collected |
 | HDR-03 | HDR | medium | `edge-baseline/nginx.conf` (no `nosniff`) vs `security-headers.conf` | `fail`: non-API static responses lack `X-Content-Type-Options: nosniff` | `pass`: `nosniff` on every HTTPS response (upstream duplicate hidden) | No HTTPS responses collected |
@@ -80,7 +80,7 @@ No ignored file is required in Git. From a clean checkout on a **private loopbac
 3. **Lab PKI and SSH keys**:
    - Windows: `.\aegis.ps1 certs` then `.\aegis.ps1 keys`
    - Linux/WSL: `make certs` then `make keys`
-   Confirm `pki/out/ca.crt`, `pki/out/edge.crt`, `pki/out/edge.key`, and `pki/out/authorized_keys`
+   Confirm `pki/out/ca.crt`, `pki/out/edge/edge.crt`, `pki/out/edge/edge.key`, and `pki/out/authorized_keys`
    are all **regular files** (not directories created by Docker).
 4. **Synthetic baseline fixture**: `edge-baseline/site/env.fixture` is tracked in Git and copied
    to `/srv/.env` inside the image during `docker build`. Do not create a real
