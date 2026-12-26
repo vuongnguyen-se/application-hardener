@@ -8,6 +8,7 @@ pki/out/
 
 # generated runtime artifacts
 reports/*.json
+reports/runs/
 !reports/.gitkeep
 *.log
 

@@ -91,7 +91,7 @@ the app listens on **3080** inside its own network namespace, and nothing on thi
 | 3 | [App Behind Proxy](./phase-03-app-behind-proxy.md) | Dev B | 4h | Done (PR #3) |
 | 4 | [Bastion & SSH](./phase-04-bastion-ssh.md) | Dev A | 5h | Done (PR #7) |
 | 5 | [Audit Harness](./phase-05-audit-harness.md) | Dev B | 8h | Done (PR #6) |
-| 6 | [Baseline vs Hardened Evidence](./phase-06-baseline-evidence.md) | Dev B | 5h | In review (branch `dev-b/feat/p06-baseline-evidence`, no PR yet) |
+| 6 | [Baseline vs Hardened Evidence](./phase-06-baseline-evidence.md) | Dev B | 5h | Done (PR #16) |
 | 7 | [Observability, Threat Model & Runbook](./phase-07-observability-docs.md) | Dev A | 7h | In progress (PR #9, PR #11) |
 | 8 | [CI, Ansible Path & Release](./phase-08-ci-iac-release.md) | Both | 6h | Pending |
 
