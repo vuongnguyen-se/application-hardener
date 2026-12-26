@@ -1,5 +1,8 @@
 # Lint, unit-test, scan and smoke gate. Runs on every pull request and on pushes to main.
 # No job needs secrets or a domain; smoke starts the stack on the runner with a throwaway token.
+# A weekly run on main rebuilds every image from the current base images, so drift that breaks
+# a control turns the run red; it also runs the README quickstart on a fresh clone, and opens
+# (or comments on) an issue when anything fails.
 name: ci
 
 on:
@@ -7,12 +10,14 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1" # Monday 03:00 UTC
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -179,6 +184,69 @@ jobs:
       - name: Container logs on failure
         if: failure()
         run: docker compose logs --tail=100
+
+  fresh-clone:
+    name: fresh-clone (README quickstart)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # A plain git clone instead of actions/checkout: this is what a new user does.
+      - name: Clone the repository into an empty folder
+        run: git clone --quiet --depth 1 --branch "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$RUNNER_TEMP/fresh"
+      - name: Run the Linux quickstart from README.md exactly as written
+        working-directory: ${{ runner.temp }}/fresh
+        run: |
+          python3 - <<'EOF' > "$RUNNER_TEMP/quickstart.sh"
+          import re, sys
+          readme = open("README.md", encoding="utf-8").read()
+          block = re.search(r"Linux / WSL:\n\n```sh\n(.*?)```", readme, re.S)
+          if not block:
+              sys.exit("README.md has no Linux / WSL quickstart block")
+          print("set -euo pipefail")
+          print(block.group(1))
+          EOF
+          cat "$RUNNER_TEMP/quickstart.sh"
+          bash "$RUNNER_TEMP/quickstart.sh"
+      - name: The quickstart audit passed
+        working-directory: ${{ runner.temp }}/fresh
+        run: |
+          python3 - <<'EOF'
+          import json, sys
+          summary = json.load(open("reports/after.json", encoding="utf-8"))["summary"]
+          print(f"verdict={summary['verdict']} score={summary['score']}")
+          sys.exit(0 if summary["verdict"] == "PASS" else 1)
+          EOF
+      - name: Container logs on failure
+        if: failure()
+        working-directory: ${{ runner.temp }}/fresh
+        run: docker compose logs --tail=100
+
+  weekly-report:
+    name: weekly-report (issue on failure)
+    needs: [lint-docker, lint-nginx, lint-sh, lint-py, test-audit, secrets, misconfig, smoke, fresh-clone]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue, or comment on the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          title="Weekly CI run failed"
+          failed=$(jq -r 'to_entries[] | select(.value.result == "failure") | "- `\(.key)`"' <<<"$RESULTS")
+          body=$(printf 'The weekly run on `main` failed on %s.\n\nFailed jobs:\n%s\n\nRun: %s\n\nThe images were rebuilt from the current base images, so a new base image release is the first suspect.' "$(date -u +%F)" "$failed" "$RUN_URL")
+          existing=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
 
   images:
     name: images (trivy advisory)
