@@ -87,6 +87,27 @@ Paste into every PR (also in `.github/pull_request_template.md`):
 5. Any new secret, port, file path or env var is in `.env.example` and `docs/`.
 6. No shared-contract change without both developers agreeing.
 
+## CI
+
+`.github/workflows/ci.yml` runs on every pull request and every push to `main`:
+
+| Job | Blocks merge | What it checks |
+|---|---|---|
+| `lint-docker`, `lint-nginx`, `lint-sh`, `lint-py` | yes | hadolint, `nginx -t` on both configs, shellcheck, Python compile |
+| `test-audit` | yes | Audit unit tests |
+| `ansible` | yes | Lint the role and check the playbook syntax |
+| `secrets`, `misconfig` | yes | gitleaks on the full history; trivy config, failing on HIGH/CRITICAL |
+| `smoke` | yes | Starts the stack, runs the audit (must be PASS 34/34), then the baseline vs hardened evidence |
+| `images` | no | trivy image scan, report only |
+
+**Weekly run.** Every Monday at 03:00 UTC the same workflow runs on `main`. The runner has no
+image cache, so every image is rebuilt from the base images as they are that day. A new base
+image that breaks a control fails `smoke`. The weekly run (and a manual run from the Actions
+tab) adds `fresh-clone`: a plain `git clone` into an empty folder, then the README's Linux
+quickstart at the triggering commit must pass all 34 checks. If a blocking job fails on schedule, the
+`weekly-report` job opens an issue titled **Weekly CI run failed**, or comments on it if one is
+already open. Fix the cause, re-run the workflow by hand, and close the issue once it is green.
+
 ## Working on Windows
 
 - `aegis.ps1` is the main CLI and must run on Windows PowerShell 5.1 (no `?:`, `??`, `&&`).
