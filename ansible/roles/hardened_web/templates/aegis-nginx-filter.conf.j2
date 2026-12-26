@@ -1,0 +1,8 @@
+# {{ ansible_managed }}
+# Same rules as the edge filter in docs/OBSERVABILITY.md: 405 and 429, and 404
+# on dotfiles and common scanner paths, read from the JSON access log.
+[Definition]
+datepattern = ^\{"time":"%%Y-%%m-%%dT%%H:%%M:%%S
+failregex = "remote_addr":"<HOST>",.*"status":(?:405|429),
+            "remote_addr":"<HOST>","method":"[A-Z]+","uri":"[^"]*(?:/\.|wp-login\.php|wp-admin|phpmyadmin|xmlrpc\.php)[^"]*",.*"status":404,
+ignoreregex =

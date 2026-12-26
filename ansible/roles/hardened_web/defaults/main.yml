@@ -1,0 +1,47 @@
+---
+# Public name and certificate contact; set them in the inventory.
+domain: ""
+letsencrypt_email: ""
+
+# tls_mode: letsencrypt (certbot, webroot challenge) or existing (you place the
+# certificate and key at the two paths below before the run).
+tls_mode: letsencrypt
+tls_letsencrypt_staging: false
+tls_certificate: "/etc/letsencrypt/live/{{ domain }}/fullchain.pem"
+tls_certificate_key: "/etc/letsencrypt/live/{{ domain }}/privkey.pem"
+tls_acme_webroot: /var/www/acme
+
+# SSH. The users listed here must already have a key in ~/.ssh/authorized_keys:
+# the role stops before touching sshd if one does not.
+ssh_port: 22
+ssh_allow_users:
+  - "{{ ansible_user }}"
+
+# Firewall. SSH is rate limited by ufw as well as fail2ban.
+ufw_allow_http: true
+ufw_extra_rules: []
+
+# Where nginx sends /api/. The role does not deploy the app itself.
+nginx_app_upstream: 127.0.0.1:3080
+nginx_rate_per_minute: 30
+nginx_rate_burst: 10
+nginx_conn_per_ip: 10
+nginx_client_max_body_size: 1m
+# Same as the lab edge. Drop includeSubDomains if other subdomains still serve plain HTTP.
+nginx_hsts: max-age=63072000; includeSubDomains
+
+# fail2ban: the sshd jail always; the nginx jail bans scanners and floods by
+# the same rules as docs/OBSERVABILITY.md. On a VM nginx sees real client
+# addresses, so the jail is safe to enable here (it is off in the lab).
+fail2ban_bantime: 3600
+fail2ban_findtime: 600
+fail2ban_maxretry: 3
+fail2ban_nginx_enabled: true
+fail2ban_nginx_maxretry: 10
+fail2ban_nginx_findtime: 60
+fail2ban_ignoreip:
+  - 127.0.0.1/8
+  - ::1
+
+# Security updates every day; reboot only if you set a time.
+updates_auto_reboot_time: ""

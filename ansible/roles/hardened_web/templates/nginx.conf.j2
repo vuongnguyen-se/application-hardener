@@ -1,0 +1,64 @@
+# {{ ansible_managed }}
+# Mirrors edge/nginx.conf in the repository, adapted to a host install:
+# standard Ubuntu paths, ports 80/443, and a log file fail2ban can read.
+user www-data;
+worker_processes auto;
+pid /run/nginx.pid;
+error_log /var/log/nginx/error.log warn;
+include /etc/nginx/modules-enabled/*.conf;
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    include       /etc/nginx/mime.types;
+    default_type  application/octet-stream;
+    sendfile    on;
+    tcp_nopush  on;
+
+    server_tokens off;
+
+    client_header_timeout 10s;
+    client_body_timeout   10s;
+    send_timeout          10s;
+    keepalive_timeout     30s;
+
+    limit_req_zone  $binary_remote_addr zone=per_ip_req:10m rate={{ nginx_rate_per_minute }}r/m;
+    limit_req_status 429;
+    limit_conn_zone $binary_remote_addr zone=per_ip_conn:10m;
+    limit_conn_status 429;
+
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+    ssl_prefer_server_ciphers off;
+    ssl_ecdh_curve X25519:prime256v1:secp384r1;
+    ssl_session_cache   shared:TLS:10m;
+    ssl_session_timeout 1h;
+    ssl_session_tickets off;
+
+    log_format aegis_json escape=json
+        '{'
+            '"time":"$time_iso8601",'
+            '"request_id":"$request_id",'
+            '"remote_addr":"$remote_addr",'
+            '"method":"$request_method",'
+            '"uri":"$request_uri",'
+            '"protocol":"$server_protocol",'
+            '"status":$status,'
+            '"bytes_sent":$body_bytes_sent,'
+            '"request_time":$request_time,'
+            '"upstream_time":"$upstream_response_time",'
+            '"tls_protocol":"$ssl_protocol",'
+            '"user_agent":"$http_user_agent"'
+        '}';
+    access_log /var/log/nginx/aegis-access.log aegis_json;
+
+    upstream aegis_app {
+        server {{ nginx_app_upstream }};
+        keepalive 8;
+        keepalive_timeout 4s;
+    }
+
+    include /etc/nginx/conf.d/*.conf;
+}

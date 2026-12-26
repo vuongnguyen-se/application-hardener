@@ -1,0 +1,6 @@
+---
+- name: Harden a web server the way the Aegis edge is hardened
+  hosts: web
+  become: true
+  roles:
+    - role: hardened_web

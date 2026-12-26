@@ -1,0 +1,43 @@
+---
+- name: Install ufw
+  ansible.builtin.apt:
+    name: ufw
+    state: present
+
+# The SSH rule goes in before the firewall is switched on, so the current
+# session is never cut off. "limit" denies an address that opens 6 or more
+# connections in 30 seconds.
+- name: Allow SSH, rate limited
+  community.general.ufw:
+    rule: limit
+    port: "{{ ssh_port | string }}"
+    proto: tcp
+    comment: ssh
+
+- name: Allow HTTP and HTTPS
+  community.general.ufw:
+    rule: allow
+    port: "{{ item }}"
+    proto: tcp
+    comment: web
+  loop: "{{ ['80', '443'] if ufw_allow_http else ['443'] }}"
+
+- name: Extra rules from the inventory
+  community.general.ufw:
+    rule: "{{ item.rule | default('allow') }}"
+    port: "{{ item.port | string }}"
+    proto: "{{ item.proto | default('tcp') }}"
+    src: "{{ item.src | default('any') }}"
+    comment: "{{ item.comment | default(omit) }}"
+  loop: "{{ ufw_extra_rules }}"
+
+- name: Deny incoming, allow outgoing, and turn the firewall on
+  community.general.ufw:
+    state: enabled
+    default: "{{ item.policy }}"
+    direction: "{{ item.direction }}"
+    logging: "low"
+  loop:
+    - { direction: incoming, policy: deny }
+    - { direction: outgoing, policy: allow }
+    - { direction: routed, policy: deny }
