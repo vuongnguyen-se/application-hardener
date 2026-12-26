@@ -210,6 +210,10 @@ so disconnecting it isolates it from the edge, the bastion and everything else.
    `/api/` and `204` on `/healthz`.
 2. Capture before you rebuild (recreating the container deletes its logs):
 
+   Keep the capture private. The full inspect output contains `API_TOKEN`, and
+   access logs may contain query strings. The repository ignores `/incident/`.
+   Redact sensitive values before sharing any excerpts.
+
    ```sh
    mkdir incident
    docker logs --timestamps aegis-app > incident/app.log 2>&1
