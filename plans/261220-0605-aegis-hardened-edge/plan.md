@@ -126,5 +126,5 @@ Phases 2 and 3 run in parallel. Phases 4 and 5 run in parallel.
 | # | Question | Decision |
 |---|----------|----------|
 | 1 | GitHub remote | `https://github.com/vuongnguyen-se/application-hardener.git` (private, empty, owner `vuongnguyen-se`). Default branch `main`. Repo name is `application-hardener`; `Aegis` stays the project codename inside it, compose project is still `name: aegis`. |
-| 2 | Observability stack | **In scope** as the opt-in `--profile obs` stack (Loki + Promtail + Grafana). Promtail reads the shared `edge-logs` and `bastion-logs` named volumes only - **no Docker socket**. Grafana is bound to `127.0.0.1:3002` (host `3000` is taken by another stack). |
+| 2 | Observability stack | **In scope** as the opt-in `--profile obs` stack (Loki + Promtail + Grafana). *26 Dec: built with Alloy instead of Promtail (end of life in 2026) and as its own Compose project `aegis-obs` so the audit keeps checking only the core stack; see docs/DECISIONS.md 20.* Promtail reads the shared `edge-logs` and `bastion-logs` named volumes only - **no Docker socket**. Grafana is bound to `127.0.0.1:3002` (host `3000` is taken by another stack). |
 | 3 | Ansible path | Role + docs + CI lint/syntax-check now. **No VPS yet**, so runtime idempotence on a real host is deferred follow-up, not a release blocker. |

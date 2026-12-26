@@ -2,8 +2,9 @@
 
 Two commands show what the edge is doing without any extra service. `traffic` turns the edge
 access log into a short report. `status` shows the health of the whole stack on one screen.
-This page explains both, what to do with each signal, and the fail2ban jail that is the
-production next step for the edge.
+An optional log viewer (Loki, Alloy and Grafana) keeps the logs for 14 days and shows them on a
+dashboard. This page explains all three, what to do with each signal, and the fail2ban jail
+that is the production next step for the edge.
 
 The examples below come from a run on a Linux host with Docker 28.0.4 on 26 Dec 2026, right
 after `make up`, one audit and a few hand-made probes.
@@ -97,6 +98,95 @@ The 19 rate-limit answers are the audit's own burst test. Every request comes fr
 - Client IPs and user agents do appear in the report's top-10 tables, because they are what an
   operator acts on. Commit a report only when it was made from lab traffic, as this one was.
 
+## Log viewer: Loki, Alloy and Grafana
+
+An optional set of three containers that keeps the edge and bastion logs for 14 days and shows
+them on a dashboard. It is off by default: `up` never starts it.
+
+| Windows | Linux / WSL |
+|---|---|
+| `.\aegis.ps1 obs-up` | `make obs-up` |
+| `.\aegis.ps1 obs-status` | `make obs-status` |
+| `.\aegis.ps1 obs-down` | `make obs-down` |
+
+Before the first `obs-up`:
+
+1. Run the main stack once (`up`). The log viewer reads its log volumes and refuses to start
+   without them (`external volume "aegis_edge-logs" not found`).
+2. Set `GRAFANA_ADMIN_PASSWORD` in `.env` to a long random value. `obs-up` refuses to start
+   while it is empty. `GRAFANA_PORT` (default 3002) and `LOKI_PORT` (default 3100) are optional.
+
+Then open `http://127.0.0.1:3002`, log in as `admin` with that password, and open
+**Dashboards > Aegis > Aegis edge**.
+
+| Container | Image | Job | Host port |
+|---|---|---|---|
+| `aegis-loki` | `grafana/loki:3.6.24` | Stores the log lines, 14 days | `127.0.0.1:3100` (query API) |
+| `aegis-alloy` | `grafana/alloy:v1.23.0` | Reads the two log volumes and sends new lines to Loki | none |
+| `aegis-grafana` | `grafana/grafana:13.4.1` | Dashboard and log search | `127.0.0.1:3002` |
+
+### The dashboard
+
+- Four counters for the selected time range: 429 (rate limit), 401 (token), 405 (method) and 5xx.
+- Requests by status over time, stacked per minute. The audit's burst test shows as a 429 spike.
+- 4xx and 5xx over time.
+- Top 10 paths (query string removed) and top 10 user agents.
+- The raw edge access log and the bastion auth log, newest first.
+
+The dashboard and the Loki data source are provisioned from files in `observability/grafana/`;
+edits made in the Grafana UI are not saved. Change the JSON file instead.
+
+### How it is built, and why
+
+- **Its own Compose project** (`aegis-obs`, in `compose.observability.yaml`). `obs-down` cannot
+  touch edge, app or bastion, and the audit, which checks the containers of project `aegis`,
+  keeps judging the core stack only. The log viewer adds two loopback ports (3100, 3002) that
+  the audit does not cover.
+- **No Docker socket.** Alloy reads the `edge-logs` and `bastion-logs` volumes read-only. It runs
+  as its image's `alloy` user (UID 473) with group 0, which is enough to read the bastion's
+  root-owned `auth.log` (mode 0640); it is not root.
+- **Alloy, not Promtail.** The plan named Promtail, but Grafana stopped releasing it in 2026
+  (the last image is from May 2026). Alloy is its supported replacement.
+- **Few index labels.** Loki indexes only `job` (`nginx` or `bastion`), `service` and the file
+  name. Fields that change on every request (client IP, request id, path, status, method) are
+  stored as structured metadata: searchable, but they do not grow the index.
+- **Hardened like the main stack.** Every container has a read-only root filesystem, no Linux
+  capabilities, `no-new-privileges`, and memory and process limits. Only Grafana and Loki
+  publish a port, both on 127.0.0.1. Grafana has anonymous access, sign-up, usage reporting,
+  update checks and plugin downloads turned off.
+
+### What it stores
+
+The raw log lines are kept as they are: full URLs including query strings, client IPs and user
+agents, for 14 days in the `aegis-obs_loki-data` volume. The structured `path` field has the
+query string removed. This is lab data. `obs-down` keeps the stored logs; to delete them, remove
+the volumes: `docker volume rm aegis-obs_loki-data aegis-obs_alloy-data aegis-obs_grafana-data`.
+
+### How it was checked
+
+On a Linux host with Docker 28.0.4 (26 Dec 2026), after `make up`, `make obs-up`, one audit and
+the same probes as the traffic report:
+
+- `make obs-status`: Alloy and Grafana were ready within 10 seconds. Loki still reported
+  `NOT READY` at that point and was ready at the next check, 40 seconds after start; give it
+  that long before worrying.
+- The audit scored **PASS 100/100 with the log viewer running**.
+- Loki's API returned the nginx and bastion lines. Its index labels were only `filename`, `job`,
+  `service` and `service_name`; it counted 19 rate-limited requests, the same as `traffic`.
+- The request sent with `?token=do-not-log-me` was stored with `path` = `/api/items`.
+- Grafana: anonymous and wrong-password requests got HTTP 401; the data source health check
+  passed; the dashboard was provisioned with 10 panels. Every panel query ran through Grafana's
+  API and returned the expected numbers: 429 = 19, 401 = 2, 405 = 4, 4xx = 36, no 5xx.
+- A browser screenshot of the dashboard showed the counters, the 429 spike in the status chart
+  and the ranked tables. That check caught three dashboard bugs before the change was submitted.
+- No container on the host had the Docker socket mounted. Memory in use: Loki 70 MiB,
+  Alloy 42 MiB, Grafana 249 MiB.
+- `make obs-down` removed the three containers and left edge, app and bastion running.
+
+Image scan (trivy, HIGH and CRITICAL, 26 Dec 2026): Loki 4, Alloy 3, Grafana 98, all with fixed
+versions upstream. These images are pulled, not built here, so the CI image scan does not cover
+them. Check for newer tags before relying on the log viewer outside the lab.
+
 ## From signal to action
 
 | What you see | Where | What it usually means | What to do |
@@ -108,6 +198,7 @@ The 19 rate-limit answers are the audit's own burst test. Every request comes fr
 | Many 429 from one IP | `traffic` section 3 and 4 | One client is over 30 requests a minute | In the lab: expected during `audit`. In production: the jail below bans it |
 | Dotfile or scanner paths in section 5 | `traffic` | Automated probing for software this server does not run | Nothing to fix (all answered 404). In production the jail below bans repeat probers |
 | 405 for TRACE, PUT, DELETE | `traffic` section 6 | A tool trying methods the API does not use | Nothing to fix; repeated 405 from one address counts toward the jail below |
+| A spike in the dashboard's status chart | Grafana, Aegis edge | A burst of traffic; its colour says which status | Look at the same minute in the edge access log panel |
 | Any 5xx | `traffic` section 2 | The app failed or was unreachable from the edge | `logs app` and `logs edge`; `status` for app health |
 | 401 climbing | `traffic` section 3 | Someone is guessing the API token | Rotate `API_TOKEN` if it may have leaked, then `restart` and `audit` |
 

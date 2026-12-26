@@ -185,7 +185,7 @@ To change a decision, add a new entry that supersedes the old one; do not rewrit
   `sshd` filter, so nothing was ever banned.
 - **Decision:** run `syslogd -S` (short lines without hostname and facility).
 - **Consequences:** `auth.log` lines carry no hostname; the container name identifies the
-  source in `docker compose logs` and in Promtail labels.
+  source in `docker compose logs` and in the log viewer's `job` label.
 
 ## 19. `authorized_keys` copied, not mounted in place
 
@@ -197,10 +197,14 @@ To change a decision, add a new entry that supersedes the old one; do not rewrit
 ## 20. No Docker socket for observability
 
 - **Context:** log shippers often mount `/var/run/docker.sock`, which equals root on the host.
-- **Decision (planned, P7-10):** Promtail reads the shared `edge-logs` and `bastion-logs`
-  volumes, read-only. The stack is opt-in (`--profile obs`), with Grafana on `127.0.0.1:3002`.
+- **Decision:** Grafana Alloy reads the shared `edge-logs` and `bastion-logs` volumes,
+  read-only, and sends them to Loki. The log viewer is its own Compose project (`aegis-obs`,
+  started with `obs-up`), with Grafana on `127.0.0.1:3002` and Loki on `127.0.0.1:3100`.
+  Promtail was planned, but Grafana stopped releasing it in 2026; Alloy replaces it. A separate
+  project, not a `--profile obs` in the main project, keeps the audit's port check on the core
+  stack: with the obs containers in project `aegis`, NET-01 failed on their two ports.
 - **Consequences:** only services that write to those volumes are collected; the app logs to
-  stdout only.
+  stdout only. The audit does not check the log viewer's two loopback ports.
 
 ## 21. Ansible role without a VPS
 

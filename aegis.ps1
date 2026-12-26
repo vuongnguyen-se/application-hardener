@@ -14,7 +14,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'certs', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'keys', 'ssh', 'brute', 'unban', 'audit', 'audit:baseline', 'baseline', 'evidence', 'traffic')]
+    [ValidateSet('help', 'certs', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'keys', 'ssh', 'brute', 'unban', 'audit', 'audit:baseline', 'baseline', 'evidence', 'traffic', 'obs-up', 'obs-down', 'obs-status')]
     [string]$Command = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -27,6 +27,7 @@ $ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot
 $ComposeFile = Join-Path $Root 'compose.yaml'
 $EnvFile = Join-Path $Root '.env'
+$ObsFile = Join-Path $Root 'compose.observability.yaml'
 
 function Write-Step {
     param([string]$Message)
@@ -66,6 +67,39 @@ function Invoke-Compose {
     if ($LASTEXITCODE -ne 0) {
         Fail ("docker compose {0} failed (exit {1})" -f ($ComposeArgs -join ' '), $LASTEXITCODE)
     }
+}
+
+# The log viewer is its own Compose project (aegis-obs).
+function Invoke-ObsCompose {
+    param([string[]]$ComposeArgs)
+    $ErrorActionPreference = 'Continue'
+    & docker compose -f $ObsFile @ComposeArgs
+    if ($LASTEXITCODE -ne 0) {
+        Fail ("docker compose (obs) {0} failed (exit {1})" -f ($ComposeArgs -join ' '), $LASTEXITCODE)
+    }
+}
+
+# Grafana is the only obs image with a shell and wget, so it checks Loki and
+# Alloy over obs-net (neither is published for this).
+function Show-ObsStatus {
+    $running = & docker inspect -f '{{.State.Running}}' aegis-grafana 2>$null
+    if ($LASTEXITCODE -ne 0 -or "$running" -ne 'true') {
+        Write-Host 'aegis-grafana is not running: readiness checks skipped. Run: .\aegis.ps1 obs-up' -ForegroundColor Yellow
+        return
+    }
+    $ErrorActionPreference = 'Continue'
+    $checks = @(
+        @('loki   ', 'http://loki:3100/ready'),
+        @('alloy  ', 'http://alloy:12345/-/ready'),
+        @('grafana', 'http://127.0.0.1:3000/api/health')
+    )
+    Write-Step 'Readiness'
+    foreach ($check in $checks) {
+        & docker exec aegis-grafana wget -q -T 5 -O /dev/null $check[1] 2>$null
+        if ($LASTEXITCODE -eq 0) { $state = 'ready' } else { $state = 'NOT READY' }
+        Write-Host ("{0} : {1}" -f $check[0], $state)
+    }
+    Write-Host ("Grafana: http://127.0.0.1:{0}  (user admin, password GRAFANA_ADMIN_PASSWORD)" -f (Get-EnvValue 'GRAFANA_PORT' '3002'))
 }
 
 function Invoke-Keys {
@@ -361,6 +395,9 @@ Commands:
   restart   Start/recreate containers without rebuilding images
   status    One-screen summary: container health, certificate days left, fail2ban, last audit
   traffic   Summarize the edge access log into reports/traffic.md (add --since 2h, --file <log>)
+  obs-up      Start the opt-in log viewer: Loki, Alloy, Grafana on 127.0.0.1:3002 (needs GRAFANA_ADMIN_PASSWORD)
+  obs-down    Stop and remove the log viewer containers (log data kept)
+  obs-status  Log viewer containers and readiness
   config    Print the resolved compose configuration
   keys      Generate or check the lab SSH keypair + authorized_keys in pki/out (kept if valid)
   ssh       Open a shell on the bastion as ops (or run: ssh <command>)
@@ -475,6 +512,25 @@ switch ($Command) {
     }
     'traffic' {
         Invoke-PythonScript 'logwatch.py' $Rest
+    }
+    'obs-up' {
+        Assert-Docker
+        Assert-Env
+        Write-Step 'Starting the log viewer (Loki, Alloy, Grafana)'
+        Invoke-ObsCompose @('up', '-d')
+        Invoke-ObsCompose @('ps')
+        Write-Host ("Grafana: http://127.0.0.1:{0}  (dashboard: Aegis > Aegis edge)" -f (Get-EnvValue 'GRAFANA_PORT' '3002'))
+    }
+    'obs-down' {
+        Assert-Docker
+        Assert-Env
+        Invoke-ObsCompose @('down')
+    }
+    'obs-status' {
+        Assert-Docker
+        Assert-Env
+        Invoke-ObsCompose @('ps')
+        Show-ObsStatus
     }
     'reset' {
         Assert-Docker
