@@ -77,3 +77,12 @@ Done in this PR after the merges:
 Still open: issue #14 (the Phase 6 review) did not close on its own because PR
 #16 did not link it; it can be closed now. Next for Dev A: merge `main` into
 PR #12 and carry its certificate path change into the Phase 6 runner preflight.
+
+## Update, 26 December 13:00
+
+Issue #14 closed (fixed in #16). PR #12 has `main` merged in and now carries the
+certificate folder change into Phase 6: the evidence runner and the baseline
+edge read the leaf from `pki/out/edge/`, and the threat model marks F1 fixed.
+Checked on a Linux Docker host: certificate script tests 30/30, an old-layout
+leaf moved without being reissued, the edge sees only `edge.crt` and `edge.key`,
+audit 100/100, evidence 33 to 100. PR CI 8/8. Dev B was asked to review it.
