@@ -1,0 +1,20 @@
+# Trivy misconfiguration exceptions for Aegis (CI job: misconfig).
+# Every entry MUST be scoped to a single rule ID AND exact file path, with a
+# documented reason. Never ignore DS-0002 / AVD-DS-0002 globally.
+misconfigurations:
+  # Accepted exception (Lane A: bastion/Dockerfile).
+  # The bastion container intentionally runs as root so sshd can open sessions
+  # for `ops` and fail2ban can manage iptables rules using the 9 documented
+  # capabilities in compose.yaml.
+  # Reference: docs/THREAT-MODEL.md row E4 (ADR 16 in docs/DECISIONS.md).
+  - id: DS-0002
+    paths:
+      - bastion/Dockerfile
+    statement: "Accepted exception: sshd and fail2ban require root in bastion (docs/THREAT-MODEL.md E4, ADR 16)."
+
+  # Deliberately insecure baseline lab edge (runs as root on purpose for Phase 6
+  # before/after comparison; lands in PR #16).
+  - id: DS-0002
+    paths:
+      - edge-baseline/Dockerfile
+    statement: "Intentional lab-only baseline fixture (docs/BASELINE.md); never deployed outside loopback."
