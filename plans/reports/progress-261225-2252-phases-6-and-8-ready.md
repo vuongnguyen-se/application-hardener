@@ -72,7 +72,7 @@ Done in this PR after the merges:
   read `compose.yaml`.
 - Plan row 7: in progress, PRs #9 and #11 merged. Plan row 8: in progress, PRs
   #15 and #17 merged.
-- P8-03 and P8-04 ticked in `TASKS.md`.
+- P8-03 and P8-04 ticked in `TASKS.md` and the Phase 8 checklist.
 
 Still open: issue #14 (the Phase 6 review) did not close on its own because PR
 #16 did not link it; it can be closed now. Next for Dev A: merge `main` into
