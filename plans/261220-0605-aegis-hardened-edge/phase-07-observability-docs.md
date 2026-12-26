@@ -1,6 +1,6 @@
 ---
 title: "Phase 7: Observability, Threat Model & Runbook"
-status: in-progress
+status: complete
 ---
 
 # Phase 7: Observability, Threat Model & Runbook
@@ -122,7 +122,7 @@ banned IP, lost key, suspected compromise).
 - [x] P7-06 `docs/DECISIONS.md` ADRs
 - [x] P7-07 `docs/DOCKER-UFW.md` gotcha + local proof
 - [x] P7-08 `SECURITY.md` + `CONTRIBUTING.md`
-- [ ] P7-09 README final pass
+- [x] P7-09 README final pass
 - [x] P7-10 `compose.observability.yaml`: Loki + Alloy (replaces end-of-life Promtail) (volume-only, no socket) + Grafana provisioning + dashboard, behind `--profile obs`
 - [x] P7-11 `aegis.ps1 obs-up/obs-down/obs-status` + verify dashboard shows the 429 spike and Loki returns nginx lines
 
