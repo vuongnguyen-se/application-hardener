@@ -121,22 +121,18 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Exclude checked-in examples from run artifacts
+        run: rm -f reports/{before,after}.{json,md} reports/score.md
       - name: Throwaway API token for this run
         run: |
           token="$(openssl rand -hex 32)"
           echo "::add-mask::$token"
           echo "API_TOKEN=$token" >> "$GITHUB_ENV"
       - name: Start the stack (certificates, SSH keys, build, up)
-        run: make up
-      - name: Wait until every container is healthy
         run: |
-          for _ in $(seq 1 40); do
-            waiting=$(docker ps --filter name=aegis- --format '{{.Status}}' | grep -vc '(healthy)' || true)
-            [ "$waiting" = 0 ] && break
-            sleep 3
-          done
-          docker ps --filter name=aegis- --format '{{.Names}}: {{.Status}}'
-          [ "$waiting" = 0 ]
+          make prepare
+          docker compose up -d --build --wait --wait-timeout 120
+          docker compose ps
       - name: Audit the running stack (report first, verdict next step)
         run: python3 audit/aegis_audit.py --no-fail
       - name: Verdict gate (PASS with no failed checks)
@@ -146,15 +142,11 @@ jobs:
           report = json.load(open("reports/after.json", encoding="utf-8"))
           summary = report["summary"]
           failed = [c["id"] for c in report["results"] if c["status"] != "pass"]
+          if len({c["id"] for c in report["results"]}) != 34:
+              sys.exit("Expected 34 distinct audit checks")
           print(f"verdict={summary['verdict']} score={summary['score']} not passing={failed or 'none'}")
           sys.exit(0 if summary["verdict"] == "PASS" and not failed else 1)
           EOF
-      - name: Baseline vs hardened evidence
-        id: evidence
-        # The evidence runner reads the token from .env; this one exists only on the runner.
-        run: |
-          printf 'API_TOKEN=%s\n' "$API_TOKEN" > .env
-          make evidence
       - name: Upload the audit report
         if: always()
         uses: actions/upload-artifact@v4
@@ -165,6 +157,12 @@ jobs:
             reports/after.md
           if-no-files-found: warn
           retention-days: 14
+      - name: Baseline vs hardened evidence
+        id: evidence
+        run: |
+          rm -f reports/after.json reports/after.md
+          printf 'API_TOKEN=%s\n' "$API_TOKEN" > .env
+          make evidence
       - name: Upload the evidence reports
         if: always() && steps.evidence.outcome != 'skipped'
         uses: actions/upload-artifact@v4
