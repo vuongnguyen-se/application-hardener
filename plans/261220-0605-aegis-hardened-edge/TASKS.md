@@ -133,8 +133,8 @@ P1 (A, everyone blocked)
 | [ ] | P7-07 | `docs/DOCKER-UFW.md` gotcha + local proof | 0.5h | P6-06 | Explains `DOCKER-USER`, shows only-edge-publishes evidence | review |
 | [x] | P7-08 | `SECURITY.md` + `CONTRIBUTING.md` | 0.25h | - | Ownership matrix, PR checklist, lab disclaimer | review |
 | [ ] | P7-09 | README final pass | 0.5h | P7-03...08 | 5-command quickstart works from clean clone | fresh clone test |
-| [ ] | P7-10 | `compose.observability.yaml`: Loki + Promtail (volume-only, no socket) + Grafana provisioning + dashboard, `--profile obs` | 1h | P7-01 | Loki healthy; no `docker.sock` mount | `docker compose --profile obs config -q` |
-| [ ] | P7-11 | `aegis.ps1 obs-up/obs-down/obs-status` + smoke the stack | 0.5h | P7-10 | Loki query returns nginx lines; "Aegis edge" dashboard shows the 429 spike | `http://127.0.0.1:3002` + Loki API |
+| [x] | P7-10 | `compose.observability.yaml`: Loki + Alloy (replaces end-of-life Promtail; volume-only, no socket) + Grafana provisioning + dashboard, `--profile obs` | 1h | P7-01 | Loki healthy; no `docker.sock` mount | `docker compose --profile obs config -q` |
+| [x] | P7-11 | `aegis.ps1 obs-up/obs-down/obs-status` + smoke the stack | 0.5h | P7-10 | Loki query returns nginx lines; "Aegis edge" dashboard shows the 429 spike | `http://127.0.0.1:3002` + Loki API |
 
 ### Phase 8 - CI, Ansible Path & Release (Both, 6h)
 

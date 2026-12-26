@@ -139,5 +139,5 @@ volumes:
   edge-logs:
   # Persisted so the bastion fingerprint survives rebuilds.
   bastion-hostkeys:
-  # auth.log, read by fail2ban (and Promtail in phase 7).
+  # auth.log, read by fail2ban (and by the log viewer, compose.observability.yaml).
   bastion-logs:
