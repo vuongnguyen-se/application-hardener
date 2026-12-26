@@ -257,8 +257,8 @@
     {
       "id": 5,
       "type": "timeseries",
-      "title": "Requests per minute by status",
-      "description": "Every request the edge logged, grouped by HTTP status. A 429 spike is the rate limit working.",
+      "title": "Requests by status",
+      "description": "Every request the edge logged, grouped by HTTP status, one bar per interval. A 429 spike is the rate limit working.",
       "datasource": {
         "type": "loki",
         "uid": "aegis-loki"
@@ -275,7 +275,7 @@
             "type": "loki",
             "uid": "aegis-loki"
           },
-          "expr": "sum by (status) (count_over_time({job=\"nginx\"} | json status [1m]))",
+          "expr": "sum by (status) (count_over_time({job=\"nginx\"} | json status [$__auto]))",
           "refId": "A",
           "legendFormat": "{{status}}",
           "queryType": "range"
@@ -298,8 +298,8 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "4xx and 5xx per minute",
-      "description": "Refusals (4xx) and server errors (5xx).",
+      "title": "4xx and 5xx over time",
+      "description": "Refusals (4xx) and server errors (5xx), counted per interval.",
       "datasource": {
         "type": "loki",
         "uid": "aegis-loki"
@@ -316,7 +316,7 @@
             "type": "loki",
             "uid": "aegis-loki"
           },
-          "expr": "sum(count_over_time({job=\"nginx\"} | json status | status >= 400 | status < 500 [1m]))",
+          "expr": "sum(count_over_time({job=\"nginx\"} | json status | status >= 400 | status < 500 [$__auto]))",
           "refId": "A",
           "legendFormat": "4xx",
           "queryType": "instant"
@@ -326,7 +326,7 @@
             "type": "loki",
             "uid": "aegis-loki"
           },
-          "expr": "sum(count_over_time({job=\"nginx\"} | json status | status >= 500 [1m]))",
+          "expr": "sum(count_over_time({job=\"nginx\"} | json status | status >= 500 [$__auto]))",
           "refId": "A",
           "legendFormat": "5xx",
           "queryType": "instant"

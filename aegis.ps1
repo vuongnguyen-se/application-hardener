@@ -28,7 +28,6 @@ $Root = $PSScriptRoot
 $ComposeFile = Join-Path $Root 'compose.yaml'
 $EnvFile = Join-Path $Root '.env'
 $ObsFile = Join-Path $Root 'compose.observability.yaml'
-$ObsServices = @('loki', 'alloy', 'grafana')
 
 function Write-Step {
     param([string]$Message)
@@ -70,11 +69,11 @@ function Invoke-Compose {
     }
 }
 
-# The obs profile always runs with compose.yaml, which declares the log volumes.
+# The log viewer is its own Compose project (aegis-obs).
 function Invoke-ObsCompose {
     param([string[]]$ComposeArgs)
     $ErrorActionPreference = 'Continue'
-    & docker compose -f $ComposeFile -f $ObsFile --profile obs @ComposeArgs
+    & docker compose -f $ObsFile @ComposeArgs
     if ($LASTEXITCODE -ne 0) {
         Fail ("docker compose (obs) {0} failed (exit {1})" -f ($ComposeArgs -join ' '), $LASTEXITCODE)
     }
@@ -518,19 +517,19 @@ switch ($Command) {
         Assert-Docker
         Assert-Env
         Write-Step 'Starting the log viewer (Loki, Alloy, Grafana)'
-        Invoke-ObsCompose (@('up', '-d') + $ObsServices)
-        Invoke-ObsCompose (@('ps') + $ObsServices)
+        Invoke-ObsCompose @('up', '-d')
+        Invoke-ObsCompose @('ps')
         Write-Host ("Grafana: http://127.0.0.1:{0}  (dashboard: Aegis > Aegis edge)" -f (Get-EnvValue 'GRAFANA_PORT' '3002'))
     }
     'obs-down' {
         Assert-Docker
         Assert-Env
-        Invoke-ObsCompose (@('rm', '--stop', '--force') + $ObsServices)
+        Invoke-ObsCompose @('down')
     }
     'obs-status' {
         Assert-Docker
         Assert-Env
-        Invoke-ObsCompose (@('ps') + $ObsServices)
+        Invoke-ObsCompose @('ps')
         Show-ObsStatus
     }
     'reset' {

@@ -1,14 +1,15 @@
-# Aegis - opt-in observability profile: Loki stores logs, Alloy ships them, Grafana shows them.
-# Always used together with compose.yaml, which declares the edge-logs and bastion-logs volumes:
-#   docker compose -f compose.yaml -f compose.observability.yaml --profile obs up -d loki alloy grafana
-# (`aegis.ps1 obs-up` / `make obs-up`). Nothing here starts without `--profile obs`.
-# No service mounts the Docker socket: Alloy reads the two log volumes read-only.
+# Aegis - opt-in log viewer: Loki stores logs, Alloy ships them, Grafana shows them.
+# Start it with `aegis.ps1 obs-up` / `make obs-up` after the main stack has run once:
+#   docker compose -f compose.observability.yaml up -d
+# It is its own Compose project, so `make up` never starts it, `obs-down` never touches
+# edge/app/bastion, and the audit (which checks project `aegis`) keeps judging the core
+# stack only. It reads the main stack's log volumes read-only and mounts no Docker socket.
+name: aegis-obs
 
 services:
   loki:
     image: grafana/loki:3.6.24
     container_name: aegis-loki
-    profiles: ["obs"]
     restart: unless-stopped
     command: ["-config.file=/etc/loki/loki-config.yml"]
     ports:
@@ -33,7 +34,6 @@ services:
   alloy:
     image: grafana/alloy:v1.23.0
     container_name: aegis-alloy
-    profiles: ["obs"]
     restart: unless-stopped
     depends_on:
       - loki
@@ -67,7 +67,6 @@ services:
   grafana:
     image: grafana/grafana:13.4.1
     container_name: aegis-grafana
-    profiles: ["obs"]
     restart: unless-stopped
     depends_on:
       - loki
@@ -114,6 +113,14 @@ networks:
     driver: bridge
 
 volumes:
+  # The main stack's log volumes (project `aegis`). obs-up fails with "volume not found"
+  # until `up` has created them.
+  edge-logs:
+    external: true
+    name: aegis_edge-logs
+  bastion-logs:
+    external: true
+    name: aegis_bastion-logs
   # Loki chunks and index, kept 14 days (retention in loki-config.yml).
   loki-data:
   # Alloy's read positions, so a restart does not re-send old lines.
