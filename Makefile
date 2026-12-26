@@ -2,13 +2,15 @@
 SHELL := /bin/sh
 COMPOSE_FILE ?= compose.yaml
 DC := docker compose -f $(COMPOSE_FILE)
+# Log viewer: its own Compose project (aegis-obs).
+DC_OBS := docker compose -f compose.observability.yaml
 # $(call gen_certs,<flags>): run pki/gen-certs.sh in alpine (host needs no openssl).
 gen_certs = docker run --rm -v "$(CURDIR)/pki:/pki" alpine:3.24 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh $(1)"
 
 ENV_FILE := .env
 PYTHON ?= python3
 
-.PHONY: help certs check-https-port pki-dir pki-ready prepare up down ps logs restart status config reset keys audit baseline audit\:baseline evidence
+.PHONY: help certs check-https-port pki-dir pki-ready prepare up down ps logs restart status config reset keys audit baseline audit\:baseline evidence traffic obs-up obs-down obs-status
 
 ## help: list targets
 help:
@@ -63,9 +65,21 @@ restart: prepare
 	$(DC) up -d
 	$(DC) ps
 
-## status: docker status for aegis containers
+## status: container health, certificate days left, fail2ban and the last audit verdict
 status:
-	docker ps -a --filter 'name=aegis-' --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+	@echo '==> Aegis containers'
+	@docker ps -a --filter 'name=aegis-' --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+	@echo '==> Edge and audit'
+	@$(PYTHON) audit/status_info.py || echo 'Python 3 not found: certificate and audit lines skipped.'
+	@if [ "$$(docker inspect -f '{{.State.Running}}' aegis-bastion 2>/dev/null)" = "true" ]; then \
+		echo '==> Bastion'; \
+		echo "fail2ban banaction : $$(docker exec aegis-bastion cat /var/lib/fail2ban/banaction 2>/dev/null)"; \
+		echo "currently banned   : $$(docker exec aegis-bastion fail2ban-client status sshd 2>/dev/null | sed -n 's/.*Currently banned:[[:space:]]*//p')"; \
+	fi
+
+## traffic: summarize the edge access log into reports/traffic.md (TRAFFIC_ARGS='--since 2h')
+traffic:
+	@$(PYTHON) audit/logwatch.py $(TRAFFIC_ARGS)
 
 ## config: print resolved compose configuration
 config:
@@ -89,6 +103,29 @@ audit\:baseline: baseline
 ## evidence: run baseline, clean teardown, hardened audit, and generate reports/score.md
 evidence:
 	@$(PYTHON) audit/evidence_runner.py evidence $(EVIDENCE_ARGS)
+
+## obs-up: start the opt-in log viewer (Loki, Alloy, Grafana on 127.0.0.1:3002; needs GRAFANA_ADMIN_PASSWORD)
+obs-up:
+	$(DC_OBS) up -d
+	$(DC_OBS) ps
+	@p=$$(sed -n 's/^[[:space:]]*GRAFANA_PORT[[:space:]]*=[[:space:]]*//p' $(ENV_FILE) 2>/dev/null | tr -d '\r ' | tail -n 1); \
+	echo "Grafana: http://127.0.0.1:$${p:-3002}  (dashboard: Aegis > Aegis edge)"
+
+## obs-down: stop and remove the log viewer containers (log data kept)
+obs-down:
+	$(DC_OBS) down
+
+## obs-status: log viewer containers and readiness (checked from the Grafana container)
+obs-status:
+	@$(DC_OBS) ps
+	@if [ "$$(docker inspect -f '{{.State.Running}}' aegis-grafana 2>/dev/null)" != "true" ]; then \
+		echo 'aegis-grafana is not running: readiness checks skipped. Run: make obs-up'; exit 0; fi; \
+	echo '==> Readiness'; \
+	for c in 'loki    http://loki:3100/ready' 'alloy   http://alloy:12345/-/ready' 'grafana http://127.0.0.1:3000/api/health'; do \
+		set -- $$c; \
+		if docker exec aegis-grafana wget -q -T 5 -O /dev/null "$$2" 2>/dev/null; then s=ready; else s='NOT READY'; fi; \
+		printf '%-7s : %s\n' "$$1" "$$s"; \
+	done
 
 ## reset: also remove named volumes (destructive)
 reset:

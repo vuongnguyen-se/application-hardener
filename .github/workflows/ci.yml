@@ -1,5 +1,5 @@
-# Lint and unit-test gate. Runs on every pull request and on pushes to main.
-# No job needs secrets, a domain or a running stack.
+# Lint, unit-test, scan and smoke gate. Runs on every pull request and on pushes to main.
+# No job needs secrets or a domain; smoke starts the stack on the runner with a throwaway token.
 name: ci
 
 on:
@@ -114,6 +114,71 @@ jobs:
           docker run --rm -v "$PWD:/repo:ro" -w /repo \
             aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
             config . --ignorefile .trivyignore.yaml --severity HIGH,CRITICAL --exit-code 1
+
+  smoke:
+    name: smoke (stack + audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exclude checked-in examples from run artifacts
+        run: rm -f reports/{before,after}.{json,md} reports/score.md
+      - name: Throwaway API token for this run
+        run: |
+          token="$(openssl rand -hex 32)"
+          echo "::add-mask::$token"
+          echo "API_TOKEN=$token" >> "$GITHUB_ENV"
+      - name: Start the stack (certificates, SSH keys, build, up)
+        run: |
+          make prepare
+          docker compose up -d --build --wait --wait-timeout 120
+          docker compose ps
+      - name: Audit the running stack (report first, verdict next step)
+        run: python3 audit/aegis_audit.py --no-fail
+      - name: Verdict gate (PASS with no failed checks)
+        run: |
+          python3 - <<'EOF'
+          import json, sys
+          report = json.load(open("reports/after.json", encoding="utf-8"))
+          summary = report["summary"]
+          failed = [c["id"] for c in report["results"] if c["status"] != "pass"]
+          if len({c["id"] for c in report["results"]}) != 34:
+              sys.exit("Expected 34 distinct audit checks")
+          print(f"verdict={summary['verdict']} score={summary['score']} not passing={failed or 'none'}")
+          sys.exit(0 if summary["verdict"] == "PASS" and not failed else 1)
+          EOF
+      - name: Upload the audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-report
+          path: |
+            reports/after.json
+            reports/after.md
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Baseline vs hardened evidence
+        id: evidence
+        run: |
+          rm -f reports/after.json reports/after.md
+          printf 'API_TOKEN=%s\n' "$API_TOKEN" > .env
+          make evidence
+      - name: Upload the evidence reports
+        if: always() && steps.evidence.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-reports
+          path: |
+            reports/before.json
+            reports/before.md
+            reports/after.json
+            reports/after.md
+            reports/score.md
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Container logs on failure
+        if: failure()
+        run: docker compose logs --tail=100
 
   images:
     name: images (trivy advisory)

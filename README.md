@@ -3,7 +3,7 @@
 A reproducible, proof-carrying implementation of a hardened Linux web server edge:
 Nginx (TLS 1.2/1.3, security headers, rate limits) in front of a private Node API,
 a key-only SSH bastion with fail2ban, an automated audit that produces before/after
-evidence, and an opt-in Loki/Promtail/Grafana observability profile.
+evidence, and an opt-in Loki/Alloy/Grafana log viewer.
 
 Repo: <https://github.com/vuongnguyen-se/application-hardener> - Compose project: `aegis`
 
