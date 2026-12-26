@@ -3,7 +3,7 @@
   ansible.builtin.assert:
     that:
       - ansible_facts['distribution'] == 'Ubuntu'
-      - ansible_facts['distribution_version'] is version('24.04', '>=')
+      - ansible_facts['distribution_version'] is version('24.04', '==')
     fail_msg: "hardened_web supports Ubuntu 24.04; this host is {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}"
 
 - name: Required variables are set
@@ -13,5 +13,6 @@
       - tls_mode in ['letsencrypt', 'existing']
       - tls_mode != 'letsencrypt' or letsencrypt_email | length > 0
       - ssh_allow_users | length > 0
-      - ssh_port | int > 0
+      - 0 < ssh_port | int <= 65535
+      - ssh_port | int not in [80, 443]
     fail_msg: "Set domain, letsencrypt_email (for tls_mode=letsencrypt) and ssh_allow_users in the inventory"

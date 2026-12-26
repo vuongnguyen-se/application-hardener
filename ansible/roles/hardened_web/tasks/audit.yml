@@ -1,4 +1,7 @@
 ---
+- name: Apply pending service changes before checking live endpoints
+  ansible.builtin.meta: flush_handlers
+
 # Read-only checks of the live host, so a run ends with proof and not just
 # "changed". The repository audit (audit/aegis_audit.py) targets the Docker
 # lab; these are the host equivalents of its main checks.
@@ -35,12 +38,17 @@
 - name: Read the fail2ban jails
   ansible.builtin.command: fail2ban-client status
   register: hardened_web_f2b
+  retries: 10
+  delay: 1
+  until: hardened_web_f2b.rc == 0 and 'sshd' in hardened_web_f2b.stdout
   changed_when: false
   check_mode: false
 
-- name: The sshd jail is running
+- name: The configured jails are running
   ansible.builtin.assert:
-    that: "'sshd' in hardened_web_f2b.stdout"
+    that:
+      - "'sshd' in hardened_web_f2b.stdout"
+      - "not (fail2ban_nginx_enabled | bool) or 'aegis-nginx' in hardened_web_f2b.stdout"
     quiet: true
 
 - name: Check the nginx config is valid
@@ -64,6 +72,7 @@
 - name: HTTPS answers with the security headers and no version
   ansible.builtin.assert:
     that:
+      - "hardened_web_headers.stdout is search('^HTTP/[^ ]+ 204')"
       - "hardened_web_headers.stdout is search('(?i)strict-transport-security:')"
       - "hardened_web_headers.stdout is search('(?i)content-security-policy:')"
       - "hardened_web_headers.stdout is search('(?i)x-content-type-options: nosniff')"

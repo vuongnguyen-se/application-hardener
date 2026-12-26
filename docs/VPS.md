@@ -36,7 +36,7 @@ nano /home/ops/.ssh/authorized_keys
 chown ops:ops /home/ops/.ssh/authorized_keys && chmod 600 /home/ops/.ssh/authorized_keys
 ```
 
-From the control machine, in a **new** terminal: `ssh ops@<vps-ip> sudo -v`. Don't go on
+From the control machine, in a **new** terminal: `ssh -t ops@<vps-ip> sudo -v`. Don't go on
 until this works. The role turns passwords off, and before it touches sshd it stops itself if
 any allowed user has no `authorized_keys`.
 
@@ -72,7 +72,8 @@ ansible-playbook -i inventory.ini site.yml --limit aegis-vps --tags ufw,sshd
 
 Now, in a **third** terminal, log in again: `ssh ops@<vps-ip>`. Close the old sessions only
 after this works. If you changed `ssh_port`, use `ssh -p <port>`. The role opens the new port
-in ufw before sshd moves to it.
+in ufw before sshd moves to it. After the new login works, set `ansible_port` on the
+host line in `inventory.ini` to the new port before starting step B.
 
 **Step B: everything else.**
 
@@ -82,8 +83,19 @@ ansible-playbook -i inventory.ini site.yml --limit aegis-vps
 
 This installs nginx, gets the certificate (webroot challenge on port 80), turns on HTTPS, sets
 up fail2ban, updates and sysctl, then runs the `audit` checks. Once the staging certificate
-works, set `tls_letsencrypt_staging=false` and delete the staging certificate on the VPS with
-`sudo certbot delete --cert-name <domain>`, then run step B again for a trusted one.
+works, set `tls_letsencrypt_staging=false` in the inventory. The role skips issuance
+when a certificate already exists. Replace the staging certificate in place on the
+VPS using the same certificate name, domain and webroot. For the default webroot:
+
+```sh
+sudo certbot certonly --webroot -w /var/www/acme --cert-name example.org -d example.org \
+  --server https://acme-v02.api.letsencrypt.org/directory --force-renewal --key-type ecdsa
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+Replace both occurrences of `example.org` with your domain. Keep the existing files
+in place while nginx uses them. Check the certificate from a trusted client before
+running step B again.
 
 ## 4. Check the result
 
