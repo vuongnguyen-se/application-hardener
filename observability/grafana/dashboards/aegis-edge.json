@@ -293,7 +293,8 @@
           }
         },
         "overrides": []
-      }
+      },
+      "interval": "1m"
     },
     {
       "id": 6,
@@ -319,7 +320,7 @@
           "expr": "sum(count_over_time({job=\"nginx\"} | json status | status >= 400 | status < 500 [$__auto]))",
           "refId": "A",
           "legendFormat": "4xx",
-          "queryType": "instant"
+          "queryType": "range"
         },
         {
           "datasource": {
@@ -327,9 +328,9 @@
             "uid": "aegis-loki"
           },
           "expr": "sum(count_over_time({job=\"nginx\"} | json status | status >= 500 [$__auto]))",
-          "refId": "A",
+          "refId": "B",
           "legendFormat": "5xx",
-          "queryType": "instant"
+          "queryType": "range"
         }
       ],
       "fieldConfig": {
@@ -337,11 +338,12 @@
           "unit": "short"
         },
         "overrides": []
-      }
+      },
+      "interval": "1m"
     },
     {
       "id": 7,
-      "type": "bargauge",
+      "type": "table",
       "title": "Top paths (query string removed)",
       "description": "The 10 most requested paths in the selected range. Dotfile and scanner paths here mean probing (answered 404).",
       "datasource": {
@@ -367,21 +369,73 @@
         }
       ],
       "options": {
-        "displayMode": "basic",
-        "orientation": "horizontal",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Requests",
+            "desc": true
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          }
         },
-        "showUnfilled": true
-      }
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Requests"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "reduce",
+          "options": {
+            "reducers": [
+              "lastNotNull"
+            ],
+            "mode": "seriesToRows",
+            "includeTimeField": false
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "renameByName": {
+              "Field": "Path",
+              "Last *": "Requests",
+              "Last": "Requests"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Requests",
+                "desc": true
+              }
+            ]
+          }
+        }
+      ]
     },
     {
       "id": 8,
-      "type": "bargauge",
+      "type": "table",
       "title": "Top user agents",
       "description": "The 10 most common user agents in the selected range.",
       "datasource": {
@@ -407,17 +461,69 @@
         }
       ],
       "options": {
-        "displayMode": "basic",
-        "orientation": "horizontal",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Requests",
+            "desc": true
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          }
         },
-        "showUnfilled": true
-      }
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Requests"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "reduce",
+          "options": {
+            "reducers": [
+              "lastNotNull"
+            ],
+            "mode": "seriesToRows",
+            "includeTimeField": false
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "renameByName": {
+              "Field": "User agent",
+              "Last *": "Requests",
+              "Last": "Requests"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Requests",
+                "desc": true
+              }
+            ]
+          }
+        }
+      ]
     },
     {
       "id": 9,
