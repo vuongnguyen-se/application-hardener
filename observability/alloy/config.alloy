@@ -1,0 +1,69 @@
+// Ship the edge access log and the bastion auth log to Loki.
+// Both are read from the shared volumes (read-only); no Docker socket.
+//
+// Index labels stay low-cardinality (job, service). Per-request fields that
+// change on every line (client IP, request id, path) go into structured
+// metadata, which is searchable but not indexed.
+
+local.file_match "edge" {
+  path_targets = [{"__path__" = "/logs/edge/access.log", "job" = "nginx", "service" = "edge"}]
+  sync_period  = "10s"
+}
+
+loki.source.file "edge" {
+  targets    = local.file_match.edge.targets
+  forward_to = [loki.process.edge.receiver]
+}
+
+loki.process "edge" {
+  stage.json {
+    expressions = {
+      time        = "time",
+      status      = "status",
+      method      = "method",
+      uri         = "uri",
+      remote_addr = "remote_addr",
+      request_id  = "request_id",
+    }
+  }
+
+  // Use nginx's own request time, not the time Alloy read the line.
+  stage.timestamp {
+    source = "time"
+    format = "RFC3339"
+  }
+
+  // Path without the query string, so tokens in URLs stay out of the metadata.
+  stage.regex {
+    source     = "uri"
+    expression = "^(?P<path>[^?]*)"
+  }
+
+  stage.structured_metadata {
+    values = {
+      status      = "",
+      method      = "",
+      path        = "",
+      remote_addr = "",
+      request_id  = "",
+    }
+  }
+
+  forward_to = [loki.write.local.receiver]
+}
+
+local.file_match "bastion" {
+  path_targets = [{"__path__" = "/logs/bastion/auth.log", "job" = "bastion", "service" = "bastion"}]
+  sync_period  = "10s"
+}
+
+loki.source.file "bastion" {
+  targets    = local.file_match.bastion.targets
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
