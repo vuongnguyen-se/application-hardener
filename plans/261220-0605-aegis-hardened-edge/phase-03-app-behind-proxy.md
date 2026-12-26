@@ -1,6 +1,6 @@
 ---
 title: "Phase 3: App Behind the Proxy"
-status: in-review
+status: done
 ---
 
 # Phase 3: App Behind the Proxy

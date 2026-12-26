@@ -1,6 +1,6 @@
 ---
 title: "Phase 5: Audit Harness (Compliance as Code)"
-status: todo
+status: done
 ---
 
 # Phase 5: Audit Harness (Compliance as Code)

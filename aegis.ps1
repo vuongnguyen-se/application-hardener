@@ -14,7 +14,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'certs', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'keys', 'ssh', 'brute', 'unban', 'audit', 'audit:baseline')]
+    [ValidateSet('help', 'certs', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'keys', 'ssh', 'brute', 'unban', 'audit', 'audit:baseline', 'baseline', 'evidence')]
     [string]$Command = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -308,6 +308,15 @@ function Invoke-Audit {
     exit $exitCode
 }
 
+function Invoke-EvidenceRunner {
+    param([string[]]$RunnerArgs)
+    $py = Get-PythonCommand
+    $script = Join-Path $Root 'audit\evidence_runner.py'
+    $allArgs = @($py.Prefix) + @($script) + @($RunnerArgs)
+    & $py.Exe @allArgs
+    exit $LASTEXITCODE
+}
+
 function Show-Help {
     @'
 Aegis - hardened web server edge (Windows entrypoint)
@@ -328,7 +337,9 @@ Commands:
   brute     Brute-force demo: 5 bad logins, then show the fail2ban ban
   unban     Lift bans: unban <ip> | unban (all)
   audit           Run compliance audit (writes reports/after.json and reports/after.md)
-  audit:baseline  Placeholder for Phase 6 baseline audit orchestration
+  baseline        Run isolated insecure baseline lab and capture reports/before.{json,md}
+  audit:baseline  Alias for baseline
+  evidence        Run baseline, clean teardown, hardened audit, and generate reports/score.md
   reset     down -v: also remove named volumes (destructive)
   help      Show this help
 
@@ -374,9 +385,14 @@ switch ($Command) {
     'audit' {
         Invoke-Audit $Rest
     }
+    'baseline' {
+        Invoke-EvidenceRunner (@('baseline') + $Rest)
+    }
     'audit:baseline' {
-        Write-Host 'ERROR: audit:baseline stack orchestration is implemented in Phase 6 (compose.baseline.yaml).' -ForegroundColor Red
-        exit 2
+        Invoke-EvidenceRunner (@('baseline') + $Rest)
+    }
+    'evidence' {
+        Invoke-EvidenceRunner (@('evidence') + $Rest)
     }
     'certs' {
         Assert-Docker

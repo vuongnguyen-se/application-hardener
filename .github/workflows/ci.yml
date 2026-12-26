@@ -87,3 +87,72 @@ jobs:
           python-version: "3.12"
       - name: Run the audit unit tests
         run: python -m unittest discover -s audit -p "test_*.py" -v
+
+  secrets:
+    name: secrets (gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history is required so secrets added and removed in earlier commits are caught.
+          fetch-depth: 0
+      - name: Scan full git history for secrets
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" \
+            zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            detect --source /repo --config /repo/.gitleaks.toml --redact -v
+
+  misconfig:
+    name: misconfig (trivy config)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan Dockerfiles and IaC for HIGH/CRITICAL misconfigurations
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -w /repo \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            config . --ignorefile .trivyignore.yaml --severity HIGH,CRITICAL --exit-code 1
+
+  images:
+    name: images (trivy advisory)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build images and export tarballs (avoids mounting Docker socket)
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy-images" "$RUNNER_TEMP/trivy-reports" "$RUNNER_TEMP/trivy-cache"
+          for svc in edge app bastion; do
+            docker build -t "aegis-${svc}-ci" "$svc"
+            docker save -o "$RUNNER_TEMP/trivy-images/aegis-${svc}-ci.tar" "aegis-${svc}-ci"
+          done
+      - name: Report HIGH/CRITICAL image CVEs (advisory)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          rc=0
+          for svc in edge app bastion; do
+            out="$RUNNER_TEMP/trivy-reports/aegis-${svc}-ci.txt"
+            echo "=== aegis-${svc}-ci ===" | tee "$out"
+            docker run --rm \
+              -v "$RUNNER_TEMP/trivy-images:/scan:ro" \
+              -v "$RUNNER_TEMP/trivy-cache:/root/.cache" \
+              aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+              image --no-progress --input "/scan/aegis-${svc}-ci.tar" --severity HIGH,CRITICAL --exit-code 1 \
+              2>&1 | tee -a "$out" || {
+                svc_rc=$?
+                echo "trivy exit=$svc_rc for aegis-${svc}-ci (check above for CVEs vs DB/network error)" | tee -a "$out"
+                rc=1
+              }
+          done
+          exit "$rc"
+      - name: Upload advisory CVE reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-images-report
+          path: ${{ runner.temp }}/trivy-reports/*.txt
+          if-no-files-found: warn
+          retention-days: 14

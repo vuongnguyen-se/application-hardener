@@ -97,28 +97,28 @@ P1 (A, everyone blocked)
 
 | Done | ID | Task | Est | Deps | Done when | Verify |
 |------|----|------|-----|------|-----------|--------|
-| [ ] | P5-01 | Registry, `Check` model, JSON schema, exit codes | 1h | P3-05 | Schema matches plan, `--out/--md` | `python audit/aegis_audit.py --help` |
-| [ ] | P5-02 | NET-01...04 | 0.75h | P5-01 | Correct on hardened stack | `audit` output |
-| [ ] | P5-03 | TLS-01...06 incl. legacy-SECLEVEL refusal probes | 1.5h | P5-01 | TLS1.0/1.1 fail, 1.2/1.3 pass, cert verifies | `audit` output |
-| [ ] | P5-04 | HDR-01...09 pure header functions | 0.75h | P5-01 | Unit tests pass on synthetic header maps | `python -m unittest` |
-| [ ] | P5-05 | HTTP-01...09 | 1.5h | P3-05 | redirect, 404s, 405, 401/201, 413, 429, no traces | `audit` output |
-| [ ] | P5-06 | ISO-01...03 + LOG-01...03 via Docker CLI, skip-safe | 1h | P4-05, P5-01 | Skip when container missing, never silent pass | stop bastion -> `skip` |
-| [ ] | P5-07 | Scoring + Markdown report with remediation hints | 1h | P5-02...06 | `reports/after.md` readable, verdict rule exact | open report |
-| [ ] | P5-08 | `audit/test_audit.py` | 0.5h | P5-04, P5-07 | `unittest` green, >= 12 tests | `python -m unittest discover -s audit -p "test_*.py"` |
-| [ ] | P5-09 | `docs/AUDIT.md` | 0.5h | P5-08 | How to add a check, how to read results | review |
+| [x] | P5-01 | Registry, `Check` model, JSON schema, exit codes | 1h | P3-05 | Schema matches plan, `--out/--md` | `python audit/aegis_audit.py --help` |
+| [x] | P5-02 | NET-01...04 | 0.75h | P5-01 | Correct on hardened stack | `audit` output |
+| [x] | P5-03 | TLS-01...06 incl. legacy-SECLEVEL refusal probes | 1.5h | P5-01 | TLS1.0/1.1 fail, 1.2/1.3 pass, cert verifies | `audit` output |
+| [x] | P5-04 | HDR-01...09 pure header functions | 0.75h | P5-01 | Unit tests pass on synthetic header maps | `python -m unittest` |
+| [x] | P5-05 | HTTP-01...09 | 1.5h | P3-05 | redirect, 404s, 405, 401/201, 413, 429, no traces | `audit` output |
+| [x] | P5-06 | ISO-01...03 + LOG-01...03 via Docker CLI, skip-safe | 1h | P4-05, P5-01 | Skip when container missing, never silent pass | stop bastion -> `skip` |
+| [x] | P5-07 | Scoring + Markdown report with remediation hints | 1h | P5-02...06 | `reports/after.md` readable, verdict rule exact | open report |
+| [x] | P5-08 | `audit/test_audit.py` | 0.5h | P5-04, P5-07 | `unittest` green, >= 12 tests | `python -m unittest discover -s audit -p "test_*.py"` |
+| [x] | P5-09 | `docs/AUDIT.md` | 0.5h | P5-08 | How to add a check, how to read results | review |
 
 ### Phase 6 - Baseline vs Hardened Evidence (Dev B, 5h)
 
 | Done | ID | Task | Est | Deps | Done when | Verify |
 |------|----|------|-----|------|-----------|--------|
-| [ ] | P6-01 | Deliberately insecure `edge-baseline/` config | 1h | P2-09 | Every insecure line labelled with the audit ID it trips | review |
-| [ ] | P6-02 | `compose.baseline.yaml` isolated project + ports 3001 app | 0.75h | P6-01 | `docker ps` shows `aegis-baseline-*` only while running | `up -f compose.baseline.yaml` |
-| [ ] | P6-03 | Baseline-mode expectation tables in audit | 0.5h | P5-07 | Same catalogue, baseline fails intended IDs | `before.json` |
-| [ ] | P6-04 | `aegis.ps1 baseline` with guaranteed teardown | 0.75h | P6-02 | Failure path still tears baseline down | break a check, run, `docker ps` |
-| [ ] | P6-05 | `reports/before.json` captured | 0.5h | P6-03, P6-04 | HDR-01, TLS-01/02, NET-02, HTTP-01/04, HDR-08 fail | inspect JSON |
-| [ ] | P6-06 | `reports/after.json` verdict PASS | 0.25h | P5-07 | No critical/high failure | inspect JSON |
-| [ ] | P6-07 | `audit/compare.py` -> `reports/score.md` deterministic | 0.5h | P6-05, P6-06 | Two runs differ only by timestamp | `git diff` |
-| [ ] | P6-08 | README evidence block + `docs/BASELINE.md` | 0.5h | P6-07 | Numbers copied from generated report, lab-only warning | review |
+| [x] | P6-01 | Deliberately insecure `edge-baseline/` config | 1h | P2-09 | Every insecure line labelled with the audit ID it trips | review |
+| [x] | P6-02 | `compose.baseline.yaml` isolated project + ports 3001 app | 0.75h | P6-01 | `docker ps` shows `aegis-baseline-*` only while running | `up -f compose.baseline.yaml` |
+| [x] | P6-03 | Baseline-mode expectation tables in audit | 0.5h | P5-07 | Same catalogue, baseline fails intended IDs | `before.json` |
+| [x] | P6-04 | `aegis.ps1 baseline` with guaranteed teardown | 0.75h | P6-02 | Failure path still tears baseline down | break a check, run, `docker ps` |
+| [x] | P6-05 | `reports/before.json` captured | 0.5h | P6-03, P6-04 | HDR-01, TLS-01/02, NET-02, HTTP-01/04, HDR-08 fail | inspect JSON |
+| [x] | P6-06 | `reports/after.json` verdict PASS | 0.25h | P5-07 | No critical/high failure | inspect JSON |
+| [x] | P6-07 | `audit/compare.py` -> `reports/score.md` deterministic | 0.5h | P6-05, P6-06 | Two runs differ only by timestamp | `git diff` |
+| [x] | P6-08 | README evidence block + `docs/BASELINE.md` | 0.5h | P6-07 | Numbers copied from generated report, lab-only warning | review |
 
 ### Phase 7 - Observability, Threat Model & Runbook (Dev A, 7h)
 
