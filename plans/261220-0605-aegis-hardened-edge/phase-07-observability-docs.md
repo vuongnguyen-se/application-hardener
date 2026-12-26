@@ -114,8 +114,8 @@ banned IP, lost key, suspected compromise).
 
 ## Todo
 
-- [ ] P7-01 `audit/logwatch.py` + `reports/traffic.md`
-- [ ] P7-02 `aegis.ps1 traffic` + `status` enrichment
+- [x] P7-01 `audit/logwatch.py` + `reports/traffic.md`
+- [x] P7-02 `aegis.ps1 traffic` + `status` enrichment
 - [ ] P7-03 `docs/ARCHITECTURE.md` with Mermaid + trust boundaries
 - [ ] P7-04 `docs/THREAT-MODEL.md` STRIDE -> control -> check ID
 - [ ] P7-05 `docs/RUNBOOK.md` with 8 executed procedures

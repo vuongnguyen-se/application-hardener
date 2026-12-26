@@ -124,8 +124,8 @@ P1 (A, everyone blocked)
 
 | Done | ID | Task | Est | Deps | Done when | Verify |
 |------|----|------|-----|------|-----------|--------|
-| [ ] | P7-01 | `audit/logwatch.py` -> `reports/traffic.md` | 1h | P6-06 | 6 sections with non-zero data, no PII claim | `.\aegis.ps1 traffic` |
-| [ ] | P7-02 | `aegis.ps1 traffic` + enriched `status` | 0.5h | P7-01 | One screen: health, cert days, banaction, last verdict | `.\aegis.ps1 status` |
+| [x] | P7-01 | `audit/logwatch.py` -> `reports/traffic.md` | 1h | P6-06 | 6 sections with non-zero data, no PII claim | `.\aegis.ps1 traffic` |
+| [x] | P7-02 | `aegis.ps1 traffic` + enriched `status` | 0.5h | P7-01 | One screen: health, cert days, banaction, last verdict | `.\aegis.ps1 status` |
 | [ ] | P7-03 | `docs/ARCHITECTURE.md` + Mermaid + trust boundaries | 1h | P6-08 | Renders clean, matches compose exactly | Mermaid render |
 | [x] | P7-04 | `docs/THREAT-MODEL.md` STRIDE -> control -> check ID | 1h | P5-06 | Every control has check ID or "accepted" + residual risk | grep check IDs |
 | [ ] | P7-05 | `docs/RUNBOOK.md` with 8 **executed** procedures | 1.25h | P4-08, P6-06 | Real outputs pasted, no TBD | review |

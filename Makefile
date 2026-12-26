@@ -8,7 +8,7 @@ gen_certs = docker run --rm -v "$(CURDIR)/pki:/pki" alpine:3.24 sh -c "apk add -
 ENV_FILE := .env
 PYTHON ?= python3
 
-.PHONY: help certs check-https-port pki-dir pki-ready prepare up down ps logs restart status config reset keys audit baseline audit\:baseline evidence
+.PHONY: help certs check-https-port pki-dir pki-ready prepare up down ps logs restart status config reset keys audit baseline audit\:baseline evidence traffic
 
 ## help: list targets
 help:
@@ -63,9 +63,21 @@ restart: prepare
 	$(DC) up -d
 	$(DC) ps
 
-## status: docker status for aegis containers
+## status: container health, certificate days left, fail2ban and the last audit verdict
 status:
-	docker ps -a --filter 'name=aegis-' --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+	@echo '==> Aegis containers'
+	@docker ps -a --filter 'name=aegis-' --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+	@echo '==> Edge and audit'
+	@$(PYTHON) audit/status_info.py || echo 'Python 3 not found: certificate and audit lines skipped.'
+	@if [ "$$(docker inspect -f '{{.State.Running}}' aegis-bastion 2>/dev/null)" = "true" ]; then \
+		echo '==> Bastion'; \
+		echo "fail2ban banaction : $$(docker exec aegis-bastion cat /var/lib/fail2ban/banaction 2>/dev/null)"; \
+		echo "currently banned   : $$(docker exec aegis-bastion fail2ban-client status sshd 2>/dev/null | sed -n 's/.*Currently banned:[[:space:]]*//p')"; \
+	fi
+
+## traffic: summarize the edge access log into reports/traffic.md (TRAFFIC_ARGS='--since 2h')
+traffic:
+	@$(PYTHON) audit/logwatch.py $(TRAFFIC_ARGS)
 
 ## config: print resolved compose configuration
 config:
