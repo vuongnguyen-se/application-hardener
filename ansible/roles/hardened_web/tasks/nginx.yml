@@ -1,0 +1,69 @@
+---
+- name: Install nginx
+  ansible.builtin.apt:
+    name: nginx
+    state: present
+
+- name: Remove the default site
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: Reload nginx
+
+- name: ACME challenge folder exists
+  ansible.builtin.file:
+    path: "{{ tls_acme_webroot }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Main nginx config (mirrors edge/nginx.conf)
+  ansible.builtin.template:
+    src: nginx.conf.j2
+    dest: /etc/nginx/nginx.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: nginx -t -c %s
+  notify: Reload nginx
+
+- name: Security headers snippet (mirrors edge/snippets/security-headers.conf)
+  ansible.builtin.template:
+    src: security-headers.conf.j2
+    dest: /etc/nginx/snippets/aegis-security-headers.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload nginx
+
+- name: Site
+  ansible.builtin.include_tasks: nginx-site.yml
+  args:
+    apply:
+      tags: [nginx, tls]
+
+# On a VM there is no read-only container or cap_drop; a systemd sandbox
+# takes their place.
+- name: Create the nginx drop-in folder
+  ansible.builtin.file:
+    path: /etc/systemd/system/nginx.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Sandbox nginx with systemd
+  ansible.builtin.template:
+    src: nginx-hardening.conf.j2
+    dest: /etc/systemd/system/nginx.service.d/aegis-hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart nginx
+
+- name: Keep nginx enabled and running
+  ansible.builtin.systemd_service:
+    name: nginx
+    enabled: true
+    state: started

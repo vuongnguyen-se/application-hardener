@@ -1,0 +1,38 @@
+---
+# Each control group has its own tag, so a subset can be run, for example
+#   ansible-playbook -i inventory.ini site.yml --tags ufw,sshd
+- name: Check the inputs before changing anything
+  ansible.builtin.import_tasks: preflight.yml
+  tags: [always]
+
+- name: Security updates
+  ansible.builtin.import_tasks: updates.yml
+  tags: [updates]
+
+- name: Kernel network settings
+  ansible.builtin.import_tasks: sysctl.yml
+  tags: [sysctl]
+
+- name: Firewall
+  ansible.builtin.import_tasks: ufw.yml
+  tags: [ufw]
+
+- name: SSH server
+  ansible.builtin.import_tasks: sshd.yml
+  tags: [sshd]
+
+- name: Web server
+  ansible.builtin.import_tasks: nginx.yml
+  tags: [nginx]
+
+- name: TLS certificate
+  ansible.builtin.import_tasks: tls.yml
+  tags: [tls]
+
+- name: Brute-force bans
+  ansible.builtin.import_tasks: fail2ban.yml
+  tags: [fail2ban]
+
+- name: Verify the result
+  ansible.builtin.import_tasks: audit.yml
+  tags: [audit]

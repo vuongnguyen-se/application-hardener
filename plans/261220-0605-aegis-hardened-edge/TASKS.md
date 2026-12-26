@@ -144,8 +144,8 @@ P1 (A, everyone blocked)
 | [x] | P8-02 | CI `smoke`: compose up -> audit -> artifact upload -> verdict gate | 1h | P8-01 | A | Failure on removed HSTS; artifacts always uploaded | test PR |
 | [x] | P8-03 | `gitleaks` config + fixture allowlist scoped to path | 0.5h | P8-01 | B | 0 findings, allowlist reviewed | `gitleaks detect --no-git -v` |
 | [x] | P8-04 | `trivy config` gate HIGH/CRITICAL | 0.5h | P8-01 | B | Gate passes, image scan advisory | Actions log |
-| [ ] | P8-05 | Ansible role `hardened_web` (ufw, sshd, nginx, tls, sysctl, updates, fail2ban) | 1.5h | P7-09 | A | `ansible-lint` + `--syntax-check` pass | CI `ansible` job |
-| [ ] | P8-06 | Ansible lint + syntax-check evidence + `docs/VPS.md` (host run **deferred**, no VPS yet) | 0.5h | P8-05 | A | `ansible-lint` + `--syntax-check` exit 0; break-glass warning present; deferral recorded in CHANGELOG | CI `ansible` job |
+| [x] | P8-05 | Ansible role `hardened_web` (ufw, sshd, nginx, tls, sysctl, updates, fail2ban) | 1.5h | P7-09 | A | `ansible-lint` + `--syntax-check` pass | CI `ansible` job |
+| [x] | P8-06 | Ansible lint + syntax-check evidence + `docs/VPS.md` (host run **deferred**, no VPS yet) | 0.5h | P8-05 | A | `ansible-lint` + `--syntax-check` exit 0; break-glass warning present; deferral recorded in CHANGELOG | CI `ansible` job |
 | [ ] | P8-07 | `docs/DEMO.md` + screenshots/GIF | 0.5h | P7-09 | B | 3-min demo run end-to-end | run it |
 | [ ] | P8-08 | `CHANGELOG.md`, tag `v0.1.0`, release notes | 0.25h | P8-02...07 | B | Release published | GitHub Release |
 | [x] | P8-09 | Weekly scheduled audit run + fresh-clone final check | 0.25h | P8-02 | A | Schedule enabled; fresh clone audit PASS | Actions + new dir |

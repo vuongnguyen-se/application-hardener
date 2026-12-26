@@ -1,0 +1,12 @@
+# Copy to inventory.ini (ignored by git), fill in, then run with:
+#   ansible-playbook -i inventory.ini site.yml --limit aegis-vps --check --diff
+# docs/VPS.md walks through the first run step by step.
+
+[web]
+aegis-vps ansible_host=203.0.113.10 ansible_user=ops
+
+[web:vars]
+# Public DNS name that points at ansible_host; Let's Encrypt issues for it.
+domain=example.org
+# Expiry and problem notices from Let's Encrypt go here.
+letsencrypt_email=admin@example.org

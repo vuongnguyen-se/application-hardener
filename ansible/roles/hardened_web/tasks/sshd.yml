@@ -1,0 +1,58 @@
+---
+# Lock-out guard: every allowed user must already log in with a key, because
+# the new config turns passwords off.
+- name: Read the authorized_keys of each allowed user
+  ansible.builtin.stat:
+    path: "~{{ item }}/.ssh/authorized_keys"
+  loop: "{{ ssh_allow_users }}"
+  register: hardened_web_authorized_keys
+
+- name: Every allowed user has an SSH key
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.size > 0
+    fail_msg: >-
+      {{ item.item }} has no ~/.ssh/authorized_keys. Add a key and test a key
+      login before running the sshd tag, or you will be locked out.
+    quiet: true
+  loop: "{{ hardened_web_authorized_keys.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Install OpenSSH server
+  ansible.builtin.apt:
+    name: openssh-server
+    state: present
+
+- name: Ed25519 host key exists
+  ansible.builtin.command: ssh-keygen -q -t ed25519 -N "" -f /etc/ssh/ssh_host_ed25519_key
+  args:
+    creates: /etc/ssh/ssh_host_ed25519_key
+
+# Ubuntu 24.04 starts sshd from ssh.socket and derives the port from the
+# config at boot. A plain ssh.service makes the port change predictable.
+# Running sessions survive both steps. The service must be up before the
+# config is validated, because sshd -t needs /run/sshd, which it creates.
+- name: Run sshd as a normal service, not socket activated
+  ansible.builtin.systemd_service:
+    name: ssh.socket
+    enabled: false
+    state: stopped
+
+- name: Keep sshd enabled and running
+  ansible.builtin.systemd_service:
+    name: ssh.service
+    enabled: true
+    state: started
+
+- name: Hardened sshd_config
+  ansible.builtin.template:
+    src: sshd_config.j2
+    dest: /etc/ssh/sshd_config
+    owner: root
+    group: root
+    mode: "0600"
+    backup: true
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Restart ssh
