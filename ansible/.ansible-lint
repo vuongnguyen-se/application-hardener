@@ -1,0 +1,9 @@
+---
+profile: production
+exclude_paths:
+  - .ansible/
+skip_list:
+  # The inventory variables (domain, letsencrypt_email, ssh_port, ...) are a
+  # documented interface shared with docs/VPS.md; this repository has one role,
+  # so a hardened_web_ prefix on each would only make the inventory longer.
+  - var-naming[no-role-prefix]

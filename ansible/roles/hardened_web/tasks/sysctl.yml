@@ -1,0 +1,9 @@
+---
+- name: Kernel network and memory hardening
+  ansible.builtin.template:
+    src: 60-aegis-sysctl.conf.j2
+    dest: /etc/sysctl.d/60-aegis.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload sysctl

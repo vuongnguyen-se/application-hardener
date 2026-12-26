@@ -1,0 +1,22 @@
+---
+# Rendered from both the nginx and tls tags: without a certificate the site
+# serves only the ACME challenge on port 80; once the certificate exists the
+# same template adds the HTTPS server. A second run therefore changes nothing.
+- name: Look for the certificate and key
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ tls_certificate }}"
+    - "{{ tls_certificate_key }}"
+  register: hardened_web_tls_files
+
+- name: Site config (mirrors edge/conf.d/aegis.conf)
+  ansible.builtin.template:
+    src: aegis-site.conf.j2
+    dest: /etc/nginx/conf.d/aegis.conf
+    owner: root
+    group: root
+    mode: "0644"
+  vars:
+    hardened_web_tls_ready: "{{ hardened_web_tls_files.results | map(attribute='stat.exists') | min }}"
+  notify: Reload nginx

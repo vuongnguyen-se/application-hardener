@@ -1,0 +1,48 @@
+---
+- name: Certificate from Let's Encrypt
+  when: tls_mode == 'letsencrypt'
+  block:
+    - name: Install certbot
+      ansible.builtin.apt:
+        name: certbot
+        state: present
+
+    # nginx must already serve the challenge folder on port 80.
+    - name: Apply pending nginx changes before the challenge
+      ansible.builtin.meta: flush_handlers
+
+    - name: Request the certificate (webroot challenge)
+      ansible.builtin.command:
+        argv: "{{ ['certbot', 'certonly', '--webroot', '-w', tls_acme_webroot, '-d', domain,
+                  '--email', letsencrypt_email, '--agree-tos', '--non-interactive',
+                  '--key-type', 'ecdsa', '--deploy-hook', 'systemctl reload nginx']
+                  + (['--staging'] if tls_letsencrypt_staging else []) }}"
+        creates: "{{ tls_certificate }}"
+
+    - name: Renewal timer is enabled
+      ansible.builtin.systemd_service:
+        name: certbot.timer
+        enabled: true
+        state: started
+
+- name: Certificate placed by hand
+  when: tls_mode == 'existing'
+  block:
+    - name: Look for the certificate and key
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ tls_certificate }}"
+        - "{{ tls_certificate_key }}"
+      register: hardened_web_existing_tls
+
+    - name: Certificate and key are in place
+      ansible.builtin.assert:
+        that: hardened_web_existing_tls.results | map(attribute='stat.exists') | min
+        fail_msg: "tls_mode=existing needs {{ tls_certificate }} and {{ tls_certificate_key }} on the host"
+
+- name: Site with HTTPS
+  ansible.builtin.include_tasks: nginx-site.yml
+  args:
+    apply:
+      tags: [nginx, tls]

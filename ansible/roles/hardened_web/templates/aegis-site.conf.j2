@@ -1,0 +1,105 @@
+# {{ ansible_managed }}
+# Mirrors edge/conf.d/aegis.conf in the repository.
+
+# Requests for any other name, or by bare IP, get no answer.
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+    return 444;
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{ domain }};
+
+    location ^~ /.well-known/acme-challenge/ {
+        root {{ tls_acme_webroot }};
+        default_type text/plain;
+    }
+
+    location = /healthz {
+        access_log off;
+        return 204;
+    }
+
+    location / {
+{% if hardened_web_tls_ready | bool %}
+        return 308 https://$host$request_uri;
+{% else %}
+        return 404;
+{% endif %}
+    }
+}
+{% if hardened_web_tls_ready | bool %}
+
+# A TLS client that asks for any other name is refused during the handshake.
+server {
+    listen 443 ssl default_server;
+    listen [::]:443 ssl default_server;
+    server_name _;
+    ssl_reject_handshake on;
+}
+
+server {
+    # Ubuntu 24.04 ships nginx 1.24, which predates the "http2 on" directive
+    # the container edge uses; this older form means the same.
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name {{ domain }};
+
+    ssl_certificate     {{ tls_certificate }};
+    ssl_certificate_key {{ tls_certificate_key }};
+
+    limit_req  zone=per_ip_req burst={{ nginx_rate_burst }} nodelay;
+    limit_conn per_ip_conn {{ nginx_conn_per_ip }};
+    client_max_body_size {{ nginx_client_max_body_size }};
+
+    include /etc/nginx/snippets/aegis-security-headers.conf;
+
+    if ($request_method !~ ^(GET|HEAD|POST)$) {
+        return 405;
+    }
+
+    location ~ /\. {
+        include /etc/nginx/snippets/aegis-security-headers.conf;
+        return 404;
+    }
+
+    location ~* (?:wp-login\.php|wp-admin|phpmyadmin|xmlrpc\.php) {
+        include /etc/nginx/snippets/aegis-security-headers.conf;
+        return 404;
+    }
+
+    location = /healthz {
+        include /etc/nginx/snippets/aegis-security-headers.conf;
+        access_log off;
+        return 204;
+    }
+
+    location /api/ {
+        include /etc/nginx/snippets/aegis-security-headers.conf;
+        proxy_pass http://aegis_app;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host  $host;
+        proxy_set_header X-Request-ID      $request_id;
+        proxy_hide_header Server;
+        proxy_hide_header X-Powered-By;
+        proxy_hide_header X-Request-ID;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout    15s;
+        proxy_read_timeout    15s;
+    }
+
+    location / {
+        include /etc/nginx/snippets/aegis-security-headers.conf;
+        return 404;
+    }
+}
+{% endif %}
