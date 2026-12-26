@@ -240,7 +240,7 @@ jobs:
         run: |
           title="Weekly CI run failed"
           failed=$(jq -r 'to_entries[] | select(.value.result == "failure") | "- `\(.key)`"' <<<"$RESULTS")
-          body=$(printf 'The weekly run on `main` failed on %s.\n\nFailed jobs:\n%s\n\nRun: %s\n\nThe images were rebuilt from the current base images, so a new base image release is the first suspect.' "$(date -u +%F)" "$failed" "$RUN_URL")
+          body=$(printf 'The weekly run on `main` failed on %s.\n\nFailed jobs:\n%s\n\nRun: %s\n\nEvery image was rebuilt from the current base images. If main did not change since the last green run, a new base image release is the likely cause.' "$(date -u +%F)" "$failed" "$RUN_URL")
           existing=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"

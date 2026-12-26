@@ -106,7 +106,7 @@ release with a demo script and screenshots.
 - [ ] P8-06 Ansible lint + syntax-check evidence, `docs/VPS.md` (real-host run deferred, no VPS yet)
 - [ ] P8-07 `docs/DEMO.md` + screenshots/GIF
 - [ ] P8-08 `CHANGELOG.md` + tag `v0.1.0` + release notes
-- [ ] P8-09 Weekly scheduled audit run
+- [x] P8-09 Weekly scheduled audit run
 
 ## Success Criteria (mechanical)
 

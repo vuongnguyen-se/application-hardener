@@ -148,7 +148,7 @@ P1 (A, everyone blocked)
 | [ ] | P8-06 | Ansible lint + syntax-check evidence + `docs/VPS.md` (host run **deferred**, no VPS yet) | 0.5h | P8-05 | A | `ansible-lint` + `--syntax-check` exit 0; break-glass warning present; deferral recorded in CHANGELOG | CI `ansible` job |
 | [ ] | P8-07 | `docs/DEMO.md` + screenshots/GIF | 0.5h | P7-09 | B | 3-min demo run end-to-end | run it |
 | [ ] | P8-08 | `CHANGELOG.md`, tag `v0.1.0`, release notes | 0.25h | P8-02...07 | B | Release published | GitHub Release |
-| [ ] | P8-09 | Weekly scheduled audit run + fresh-clone final check | 0.25h | P8-02 | A | Schedule enabled; fresh clone audit PASS | Actions + new dir |
+| [x] | P8-09 | Weekly scheduled audit run + fresh-clone final check | 0.25h | P8-02 | A | Schedule enabled; fresh clone audit PASS | Actions + new dir |
 
 ## Definition of Done (every task)
 
