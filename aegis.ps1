@@ -14,7 +14,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'certs', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'keys', 'ssh', 'brute', 'unban', 'audit', 'audit:baseline', 'baseline', 'evidence')]
+    [ValidateSet('help', 'certs', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'keys', 'ssh', 'brute', 'unban', 'audit', 'audit:baseline', 'baseline', 'evidence', 'traffic')]
     [string]$Command = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -317,6 +317,35 @@ function Invoke-EvidenceRunner {
     exit $LASTEXITCODE
 }
 
+function Invoke-PythonScript {
+    param([string]$Name, [string[]]$ScriptArgs)
+    $py = Get-PythonCommand
+    $allArgs = @($py.Prefix) + @((Join-Path $Root "audit\$Name")) + @($ScriptArgs)
+    & $py.Exe @allArgs
+    exit $LASTEXITCODE
+}
+
+# Certificate days left and last audit verdict. Best effort: status still
+# prints the containers and bastion when Python is missing.
+function Show-EdgeStatus {
+    $py = $null
+    if (Get-Command python -ErrorAction SilentlyContinue) {
+        & python --version 1>$null 2>$null
+        if ($LASTEXITCODE -eq 0) { $py = @{ Exe = 'python'; Prefix = @() } }
+    }
+    if ($null -eq $py -and (Get-Command py -ErrorAction SilentlyContinue)) {
+        & py -3 --version 1>$null 2>$null
+        if ($LASTEXITCODE -eq 0) { $py = @{ Exe = 'py'; Prefix = @('-3') } }
+    }
+    Write-Step 'Edge and audit'
+    if ($null -eq $py) {
+        Write-Host 'Python 3 not found: certificate and audit lines skipped.' -ForegroundColor Yellow
+        return
+    }
+    $allArgs = @($py.Prefix) + @((Join-Path $Root 'audit\status_info.py'))
+    & $py.Exe @allArgs
+}
+
 function Show-Help {
     @'
 Aegis - hardened web server edge (Windows entrypoint)
@@ -330,7 +359,8 @@ Commands:
   ps        Show container status
   logs      Follow logs (optional service: edge | app | bastion)
   restart   Start/recreate containers without rebuilding images
-  status    One-screen health summary
+  status    One-screen summary: container health, certificate days left, fail2ban, last audit
+  traffic   Summarize the edge access log into reports/traffic.md (add --since 2h, --file <log>)
   config    Print the resolved compose configuration
   keys      Generate or check the lab SSH keypair + authorized_keys in pki/out (kept if valid)
   ssh       Open a shell on the bastion as ops (or run: ssh <command>)
@@ -440,7 +470,11 @@ switch ($Command) {
         if ($LASTEXITCODE -ne 0) {
             Fail 'docker ps failed.'
         }
+        Show-EdgeStatus
         Show-BastionStatus
+    }
+    'traffic' {
+        Invoke-PythonScript 'logwatch.py' $Rest
     }
     'reset' {
         Assert-Docker
