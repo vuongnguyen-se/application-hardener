@@ -14,22 +14,27 @@ run, the demo script and the release.
 
 ## Why
 
-Hardening guides list settings; this repository proves them. Every control has an audit check,
-the audit runs against a deliberately insecure baseline and the hardened stack, and the
-difference is the evidence below. The same commands work on Windows (`aegis.ps1`) and
-Linux/WSL (`make`).
+The audit runs the same 34 checks against a deliberately insecure baseline and the
+hardened stack. The results below show which checks changed. The threat model also
+identifies controls covered by separate tests and checks proposed for future audits.
 
 ## Quickstart
 
-Needs Docker Engine 28.0.0 or later (for the `isolated` gateway mode of the internal network)
-and Python 3.12 or later for the audit. Verified on Linux hosts and on Docker Engine in WSL Ubuntu.
+Run from the repository root with Docker Engine 28.0.0 or later, Docker Compose v2,
+Python 3.12 or later, curl and `ssh-keygen` (Windows OpenSSH Client or Linux
+`openssh-client`). Linux and WSL also need `make`. On Windows, use `py -3` in
+place of `python` if you use the Python launcher.
+
+The first command creates `.env` with a random token and the default lab settings.
+Skip it if you already have a configured `.env`. To keep custom ports or enable
+Grafana, see [the example settings](./.env.example).
 
 Windows (PowerShell):
 
 ```powershell
-Copy-Item .env.example .env      # then set API_TOKEN (the comment in .env.example shows how)
+python -c "import secrets; open('.env', 'x', encoding='ascii').write('API_TOKEN=' + secrets.token_hex(32) + '\n')"
 .\aegis.ps1 up                   # builds and starts edge, app and bastion; creates the lab CA and SSH key
-curl.exe --ssl-no-revoke --cacert pki\out\ca.crt https://localhost:8443/api/health
+curl.exe --fail --retry 5 --retry-connrefused --ssl-no-revoke --cacert pki\out\ca.crt https://localhost:8443/api/health
 .\aegis.ps1 audit                # 34 checks, writes reports/after.md
 .\aegis.ps1 status               # health, certificate days left, fail2ban, last audit
 ```
@@ -37,9 +42,9 @@ curl.exe --ssl-no-revoke --cacert pki\out\ca.crt https://localhost:8443/api/heal
 Linux / WSL:
 
 ```sh
-cp .env.example .env && sed -i "s/^API_TOKEN=.*/API_TOKEN=$(openssl rand -hex 32)/" .env
+python3 -c "import secrets; open('.env', 'x', encoding='ascii').write('API_TOKEN=' + secrets.token_hex(32) + '\n')"
 make up
-curl --cacert pki/out/ca.crt https://localhost:8443/api/health
+curl --fail --retry 5 --retry-connrefused --cacert pki/out/ca.crt https://localhost:8443/api/health
 make audit
 make status
 ```
@@ -68,9 +73,9 @@ flowchart LR
 
 | Container | Published on host | What it does |
 |-----------|-------------------|--------------|
-| `aegis-edge` | `127.0.0.1:8080`, `127.0.0.1:8443` | TLS 1.2/1.3, security headers, method allowlist, rate and size limits; 8080 only redirects (308) to 8443, which proxies `/api/` to the app. Non-root, read-only root filesystem, no capabilities |
+| `aegis-edge` | `127.0.0.1:8080`, `127.0.0.1:8443` | TLS 1.2/1.3, security headers, method allowlist, rate and size limits. Port 8080 returns 204 for `/healthz` and redirects other requests to 8443 (308). HTTPS proxies `/api/` to the app. Non-root, read-only root filesystem, no capabilities |
 | `aegis-app` | nothing | Private Node API (`/api/health`, `/api/items`), Bearer token for POST, on an internal network with no internet route |
-| `aegis-bastion` | `127.0.0.1:2222` | Key-only SSH as `ops`, fail2ban bans brute force, no internet egress |
+| `aegis-bastion` | `127.0.0.1:2222` | Key-only SSH as `ops`, fail2ban monitors failed logins, no internet egress |
 
 Every published port is on 127.0.0.1 only. `up` creates a lab CA and edge certificate in
 `pki/out/` and a lab SSH key: see [`docs/tls.md`](./docs/tls.md) and [`docs/ssh.md`](./docs/ssh.md).
@@ -102,15 +107,17 @@ See [`reports/score.md`](./reports/score.md), [`reports/after.md`](./reports/aft
 
 ## Threat model in short
 
-The full STRIDE table maps each threat to its control and audit check:
+The full STRIDE table lists controls, audit coverage and residual risks:
 [`docs/THREAT-MODEL.md`](./docs/THREAT-MODEL.md). The main points:
 
-- **Internet scanner.** Only the edge answers, on TLS 1.2/1.3. Dotfiles and common scanner paths
+- **Web scanning.** The lab listens on loopback. The edge serves HTTPS over TLS 1.2/1.3. Dotfiles and common scanner paths
   return 404, unused methods 405, floods 429, large bodies 413. The app is never published.
 - **Compromised app.** It runs non-root with a read-only filesystem and no capabilities, on a
   network with no internet route and no host gateway, and it cannot read any lab key.
-- **Stolen or guessed SSH access.** Key-only login for one user, three tries, then fail2ban.
-  The bastion cannot reach the internet.
+- **SSH access.** Only `ops` can log in with a key. SSH allows three authentication
+  attempts per connection. Fail2ban tracks three failures in five minutes and blocks
+  through iptables when available. The `aegis-log` fallback only records bans.
+  Run `status` to see the active action. Anyone holding the private key can log in.
 - **Accepted for a lab:** one shared API token in an environment variable, a self-signed CA,
   no WAF, `TRUST_PROXY` trusting the internal network, and anyone in the `docker` group being
   root on the host.
