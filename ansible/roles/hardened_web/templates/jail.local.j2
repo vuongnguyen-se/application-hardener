@@ -1,0 +1,23 @@
+# {{ ansible_managed }}
+[DEFAULT]
+ignoreip = {{ fail2ban_ignoreip | join(' ') }}
+bantime  = {{ fail2ban_bantime }}
+findtime = {{ fail2ban_findtime }}
+maxretry = {{ fail2ban_maxretry }}
+banaction = ufw
+banaction_allports = ufw
+
+[sshd]
+enabled = true
+port    = {{ ssh_port }}
+backend = systemd
+mode    = aggressive
+
+[aegis-nginx]
+enabled  = {{ fail2ban_nginx_enabled | ternary('true', 'false') }}
+port     = http,https
+filter   = aegis-nginx
+logpath  = /var/log/nginx/aegis-access.log
+backend  = auto
+maxretry = {{ fail2ban_nginx_maxretry }}
+findtime = {{ fail2ban_nginx_findtime }}

@@ -1,0 +1,81 @@
+---
+- name: Apply pending service changes before checking live endpoints
+  ansible.builtin.meta: flush_handlers
+
+# Read-only checks of the live host, so a run ends with proof and not just
+# "changed". The repository audit (audit/aegis_audit.py) targets the Docker
+# lab; these are the host equivalents of its main checks.
+- name: Read the effective sshd settings
+  ansible.builtin.command: sshd -T
+  register: hardened_web_sshd_t
+  changed_when: false
+  check_mode: false
+
+- name: Confirm sshd is key-only, without root login or forwarding
+  ansible.builtin.assert:
+    that:
+      - "'passwordauthentication no' in hardened_web_sshd_t.stdout_lines"
+      - "'kbdinteractiveauthentication no' in hardened_web_sshd_t.stdout_lines"
+      - "'permitrootlogin no' in hardened_web_sshd_t.stdout_lines"
+      - "'maxauthtries 3' in hardened_web_sshd_t.stdout_lines"
+      - "'allowtcpforwarding no' in hardened_web_sshd_t.stdout_lines"
+      - "'x11forwarding no' in hardened_web_sshd_t.stdout_lines"
+    quiet: true
+
+- name: Read the firewall state
+  ansible.builtin.command: ufw status verbose
+  register: hardened_web_ufw
+  changed_when: false
+  check_mode: false
+
+- name: Firewall is on and denies incoming by default
+  ansible.builtin.assert:
+    that:
+      - "'Status: active' in hardened_web_ufw.stdout"
+      - "'deny (incoming)' in hardened_web_ufw.stdout"
+    quiet: true
+
+- name: Read the fail2ban jails
+  ansible.builtin.command: fail2ban-client status
+  register: hardened_web_f2b
+  retries: 10
+  delay: 1
+  until: hardened_web_f2b.rc == 0 and 'sshd' in hardened_web_f2b.stdout
+  changed_when: false
+  check_mode: false
+
+- name: The configured jails are running
+  ansible.builtin.assert:
+    that:
+      - "'sshd' in hardened_web_f2b.stdout"
+      - "not (fail2ban_nginx_enabled | bool) or 'aegis-nginx' in hardened_web_f2b.stdout"
+    quiet: true
+
+- name: Check the nginx config is valid
+  ansible.builtin.command: nginx -t
+  changed_when: false
+  check_mode: false
+
+- name: Look for the certificate
+  ansible.builtin.stat:
+    path: "{{ tls_certificate }}"
+  register: hardened_web_audit_cert
+
+- name: Read the HTTPS response headers
+  ansible.builtin.command:
+    argv: [curl, -sS, -k, -o, /dev/null, -D, "-", --resolve, "{{ domain }}:443:127.0.0.1", "https://{{ domain }}/healthz"]
+  register: hardened_web_headers
+  changed_when: false
+  check_mode: false
+  when: hardened_web_audit_cert.stat.exists
+
+- name: HTTPS answers with the security headers and no version
+  ansible.builtin.assert:
+    that:
+      - "hardened_web_headers.stdout is search('^HTTP/[^ ]+ 204')"
+      - "hardened_web_headers.stdout is search('(?i)strict-transport-security:')"
+      - "hardened_web_headers.stdout is search('(?i)content-security-policy:')"
+      - "hardened_web_headers.stdout is search('(?i)x-content-type-options: nosniff')"
+      - "hardened_web_headers.stdout is not search('(?i)server: nginx/')"
+    quiet: true
+  when: hardened_web_headers is not skipped

@@ -1,5 +1,8 @@
 # Lint, unit-test, scan and smoke gate. Runs on every pull request and on pushes to main.
 # No job needs secrets or a domain; smoke starts the stack on the runner with a throwaway token.
+# A weekly run on main rebuilds every image from the current base images, so drift that breaks
+# a control turns the run red; it also runs the README quickstart on a fresh clone, and opens
+# (or comments on) an issue when anything fails.
 name: ci
 
 on:
@@ -7,12 +10,14 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1" # Monday 03:00 UTC
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -87,6 +92,28 @@ jobs:
           python-version: "3.12"
       - name: Run the audit unit tests
         run: python -m unittest discover -s audit -p "test_*.py" -v
+
+  ansible:
+    name: ansible (lint + syntax)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ansible
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ansible-core, ansible-lint and the collection
+        run: |
+          python -m pip install --quiet "ansible-core==2.19.15" "ansible-lint==26.11.1"
+          ansible-galaxy collection install -r requirements.yml
+      # Never runs the role against a host: lint and syntax only.
+      - name: ansible-lint (production profile)
+        run: ansible-lint
+      - name: Playbook syntax check
+        run: ansible-playbook --syntax-check -i inventory.example site.yml
 
   secrets:
     name: secrets (gitleaks)
@@ -179,6 +206,75 @@ jobs:
       - name: Container logs on failure
         if: failure()
         run: docker compose logs --tail=100
+
+  fresh-clone:
+    name: fresh-clone (README quickstart)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # A plain git clone instead of actions/checkout: this is what a new user does.
+      - name: Clone the repository into an empty folder
+        run: |
+          git clone --quiet "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$RUNNER_TEMP/fresh"
+          git -C "$RUNNER_TEMP/fresh" checkout --quiet --detach "$GITHUB_SHA"
+      - name: Run the Linux quickstart from README.md exactly as written
+        working-directory: ${{ runner.temp }}/fresh
+        run: |
+          python3 - <<'EOF' > "$RUNNER_TEMP/quickstart.sh"
+          import re, sys
+          readme = open("README.md", encoding="utf-8").read()
+          block = re.search(r"Linux / WSL:\n\n```sh\n(.*?)```", readme, re.S)
+          if not block:
+              sys.exit("README.md has no Linux / WSL quickstart block")
+          print("set -euo pipefail")
+          print(block.group(1))
+          EOF
+          cat "$RUNNER_TEMP/quickstart.sh"
+          bash "$RUNNER_TEMP/quickstart.sh"
+      - name: The quickstart audit passed
+        working-directory: ${{ runner.temp }}/fresh
+        run: |
+          python3 - <<'EOF'
+          import json, sys
+          report = json.load(open("reports/after.json", encoding="utf-8"))
+          summary = report["summary"]
+          results = report["results"]
+          print(f"verdict={summary['verdict']} score={summary['score']}")
+          if len({row["id"] for row in results}) != 34 or any(row["status"] != "pass" for row in results):
+              sys.exit("Expected all 34 checks to pass")
+          sys.exit(0 if summary["verdict"] == "PASS" else 1)
+          EOF
+      - name: Container logs on failure
+        if: failure()
+        working-directory: ${{ runner.temp }}/fresh
+        run: docker compose logs --tail=100
+
+  weekly-report:
+    name: weekly-report (issue on failure)
+    needs: [lint-docker, lint-nginx, lint-sh, lint-py, test-audit, ansible, secrets, misconfig, smoke, fresh-clone]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue, or comment on the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          title="Weekly CI run failed"
+          failed=$(jq -r 'to_entries[] | select(.value.result == "failure") | "- `\(.key)`"' <<<"$RESULTS")
+          body=$(printf 'The weekly run on `main` failed on %s.\n\nFailed jobs:\n%s\n\nRun: %s\n\nEvery image was rebuilt from the current base images. If main did not change since the last green run, a new base image release is the likely cause.' "$(date -u +%F)" "$failed" "$RUN_URL")
+          existing=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
 
   images:
     name: images (trivy advisory)
