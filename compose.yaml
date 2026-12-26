@@ -47,6 +47,7 @@ services:
       start_period: 5s
 
   app:
+    image: "${APP_IMAGE:-aegis-app}"
     build:
       context: ./app
     container_name: aegis-app

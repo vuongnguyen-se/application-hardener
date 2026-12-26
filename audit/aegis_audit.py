@@ -121,6 +121,10 @@ class AuditConfig:
     edge_container: str = "aegis-edge"
     app_container: str = "aegis-app"
     bastion_container: str = "aegis-bastion"
+    project: str = ""
+    edge_service: str = "edge"
+    app_service: str = "app"
+    bastion_service: str = "bastion"
     log_path: str = "/var/log/nginx/access.log"
     connect_timeout: float = 3.0
     http_timeout: float = 5.0
@@ -202,6 +206,8 @@ class AuditContext:
     edge_log_error: str | None = None
     _docker_available: bool | None = None
     _container_cache: dict[str, tuple[str, dict[str, object] | None]] = field(default_factory=dict)
+    _project_services: dict[str, tuple[str, dict[str, object] | None]] | None = None
+    _project_error: str | None = None
 
     def run_docker(self, args: list[str]) -> ExecResult:
         if self._docker_available is False:
@@ -213,13 +219,114 @@ class AuditContext:
             self._docker_available = True
         return result
 
+    def _service_for_container(self, name: str) -> str | None:
+        if not name:
+            return None
+        mapping = {
+            self.config.edge_container: self.config.edge_service,
+            self.config.app_container: self.config.app_service,
+            self.config.bastion_container: self.config.bastion_service,
+        }
+        service = mapping.get(name)
+        return service if service else None
+
+    def resolve_project_services(self) -> tuple[dict[str, tuple[str, dict[str, object] | None]], str | None]:
+        """Resolve containers strictly by Compose project/service labels (cached per run)."""
+        if self._project_services is not None or self._project_error is not None:
+            return self._project_services or {}, self._project_error
+        project = self.config.project
+        if not project:
+            self._project_services = {}
+            return self._project_services, None
+
+        listed = self.run_docker(
+            ["ps", "-a", "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.ID}}"]
+        )
+        if listed.error == "docker_missing":
+            self._project_error = "unavailable"
+            return {}, self._project_error
+        if listed.error == "timeout":
+            self._project_error = "timeout"
+            return {}, self._project_error
+        if listed.error is not None:
+            self._project_error = "unavailable"
+            return {}, self._project_error
+        if listed.returncode != 0:
+            lower = listed.stderr.lower()
+            if "cannot connect to the docker daemon" in lower or "is the docker daemon running" in lower:
+                self._docker_available = False
+            self._project_error = "unavailable"
+            return {}, self._project_error
+
+        ids = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+        if not ids:
+            self._project_services = {}
+            return self._project_services, None
+
+        inspected = self.run_docker(["inspect", *ids])
+        if inspected.error == "docker_missing":
+            self._project_error = "unavailable"
+            return {}, self._project_error
+        if inspected.error == "timeout":
+            self._project_error = "timeout"
+            return {}, self._project_error
+        if inspected.error is not None or inspected.returncode != 0:
+            self._project_error = "unavailable"
+            return {}, self._project_error
+
+        try:
+            parsed = json.loads(inspected.stdout)
+        except json.JSONDecodeError:
+            self._project_error = "unavailable"
+            return {}, self._project_error
+        if not isinstance(parsed, list):
+            self._project_error = "unavailable"
+            return {}, self._project_error
+
+        services: dict[str, tuple[str, dict[str, object] | None]] = {}
+        for obj in parsed:
+            if not isinstance(obj, dict):
+                continue
+            cfg_obj = obj.get("Config")
+            labels = cfg_obj.get("Labels") if isinstance(cfg_obj, dict) else None
+            if not isinstance(labels, dict):
+                continue
+            if labels.get("com.docker.compose.project") != project:
+                continue
+            service = labels.get("com.docker.compose.service")
+            if not isinstance(service, str) or not service:
+                continue
+            if service in services:
+                services[service] = ("duplicate", None)
+                continue
+            state_obj = obj.get("State")
+            running = isinstance(state_obj, dict) and state_obj.get("Running") is True
+            services[service] = ("running" if running else "stopped", obj)
+
+        self._project_services = services
+        return services, None
+
     def inspect_container(self, name: str) -> tuple[str, dict[str, object] | None]:
-        """Return (state, inspect_json) where state is running|stopped|missing|unavailable|timeout."""
+        """Return (state, inspect_json) where state is running|stopped|missing|duplicate|unavailable|timeout."""
+        if not name:
+            return ("missing", None)
         if name in self._container_cache:
             return self._container_cache[name]
+        service = self._service_for_container(name) if self.config.project else None
+        if service is not None:
+            services, err = self.resolve_project_services()
+            if err is not None:
+                outcome: tuple[str, dict[str, object] | None] = (err, None)
+            elif service not in services:
+                outcome = ("missing", None)
+            else:
+                outcome = services[service]
+            self._container_cache[name] = outcome
+            return outcome
+
         res = self.run_docker(["inspect", name])
         if res.error == "docker_missing":
-            outcome: tuple[str, dict[str, object] | None] = ("unavailable", None)
+            outcome = ("unavailable", None)
         elif res.error == "timeout":
             outcome = ("timeout", None)
         elif res.error is not None:
@@ -247,6 +354,15 @@ class AuditContext:
                 outcome = ("unavailable", None)
         self._container_cache[name] = outcome
         return outcome
+
+    def resolved_container(self, name: str) -> str:
+        """Return the concrete container name for docker exec when resolved via project labels."""
+        _, info = self.inspect_container(name)
+        if isinstance(info, dict):
+            actual = info.get("Name")
+            if isinstance(actual, str) and actual.strip():
+                return actual.strip().lstrip("/")
+        return name
 
     def record_http_observation(self, obs: HttpObservation) -> None:
         if obs.scheme == "https":
@@ -276,13 +392,32 @@ class AuditContext:
         saw_any = False
         if incomplete is None:
             incomplete = set()
+        targets: list[tuple[str, str, dict[str, object] | None]] = []
+        seen_services: set[str] = set()
         for name in (
             self.config.edge_container,
             self.config.app_container,
             self.config.bastion_container,
         ):
+            if not name:
+                continue
             state, info = self.inspect_container(name)
-            if state in ("unavailable", "timeout"):
+            svc = self._service_for_container(name)
+            if svc:
+                seen_services.add(svc)
+            targets.append((name, state, info))
+        if self.config.project:
+            services, err = self.resolve_project_services()
+            if err is None:
+                for svc, (state, info) in sorted(services.items()):
+                    if svc in seen_services:
+                        continue
+                    label_name = f"{self.config.project}-{svc}"
+                    if isinstance(info, dict) and isinstance(info.get("Name"), str):
+                        label_name = info["Name"].strip().lstrip("/")
+                    targets.append((label_name, state, info))
+        for name, state, info in targets:
+            if state in ("unavailable", "timeout", "duplicate"):
                 incomplete.add(name)
                 continue
             saw_any = True
@@ -806,6 +941,20 @@ def config_from_args(args: argparse.Namespace, env: dict[str, str] | None = None
     if mode == "hardened" and not Path(args.ca).is_file():
         raise ConfigError("hardened mode requires a lab CA file (--ca)")
     token = args.token if args.token is not None else environ.get("API_TOKEN", "")
+    if mode == "baseline":
+        project = "aegis-baseline"
+        edge_container = "aegis-baseline-edge"
+        app_container = "aegis-baseline-app"
+        bastion_container = ""
+        edge_service = "edge-baseline"
+        bastion_service = ""
+    else:
+        project = "aegis"
+        edge_container = "aegis-edge"
+        app_container = "aegis-app"
+        bastion_container = "aegis-bastion"
+        edge_service = "edge"
+        bastion_service = "bastion"
 
     return AuditConfig(
         target=target,
@@ -821,6 +970,13 @@ def config_from_args(args: argparse.Namespace, env: dict[str, str] | None = None
         out_json=out_json,
         out_md=out_md,
         no_fail=bool(args.no_fail),
+        edge_container=edge_container,
+        app_container=app_container,
+        bastion_container=bastion_container,
+        project=project,
+        edge_service=edge_service,
+        app_service="app",
+        bastion_service=bastion_service,
     )
 
 

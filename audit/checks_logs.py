@@ -21,11 +21,12 @@ def load_edge_log(ctx: AuditContext, refresh: bool = False) -> tuple[str | None,
     ctx.edge_log_error = None
     container = ctx.config.edge_container
     state, _ = ctx.inspect_container(container)
-    if state in ("unavailable", "timeout", "missing", "stopped"):
+    if state in ("unavailable", "timeout", "missing", "stopped", "duplicate"):
         ctx.edge_log_error = f"container {container} {state}"
         return None, ctx.edge_log_error
 
-    res = ctx.run_docker(["exec", container, "cat", ctx.config.log_path])
+    exec_target = ctx.resolved_container(container)
+    res = ctx.run_docker(["exec", exec_target, "cat", ctx.config.log_path])
     if res.error == "docker_missing":
         ctx.edge_log_error = "docker CLI unavailable"
     elif res.error == "timeout":
@@ -110,6 +111,7 @@ def check_log_02(ctx: AuditContext) -> tuple[str, str]:
     if ctx.auth_request_id not in seen_req_ids:
         return (
             "fail",
+            f"API_TOKEN absent from {len(lines)} inspected edge log line(s); "
             "authenticated POST request_id not found in edge access log (check log flush delay and retry)",
         )
     return "pass", f"API_TOKEN absent from {len(lines)} inspected edge log line(s); auth POST request_id matched"
@@ -117,11 +119,14 @@ def check_log_02(ctx: AuditContext) -> tuple[str, str]:
 
 def check_log_03(ctx: AuditContext) -> tuple[str, str]:
     container = ctx.config.bastion_container
+    if not container:
+        return "skip", "bastion omitted in baseline mode"
     state, _ = ctx.inspect_container(container)
-    if state in ("unavailable", "timeout", "missing", "stopped"):
+    if state in ("unavailable", "timeout", "missing", "stopped", "duplicate"):
         return "skip", f"container {container} {state}"
 
-    res = ctx.run_docker(["exec", container, "fail2ban-client", "status", "sshd"])
+    exec_target = ctx.resolved_container(container)
+    res = ctx.run_docker(["exec", exec_target, "fail2ban-client", "status", "sshd"])
     if res.error == "docker_missing":
         return "skip", "docker CLI unavailable"
     if res.error == "timeout":

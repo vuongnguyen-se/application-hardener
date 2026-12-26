@@ -200,7 +200,7 @@ def check_net_04(ctx: AuditContext) -> tuple[str, str]:
     reachable, detail = _probe(ctx, ssh_port)
     bindings = ctx.aegis_port_bindings()
     bastion_bindings = (
-        [b for b in bindings if b.container == ctx.config.bastion_container and b.host_port == ssh_port]
+        [b for b in bindings if b.host_port == ssh_port and (not ctx.config.bastion_container or b.container == ctx.config.bastion_container)]
         if bindings is not None
         else None
     )
@@ -228,9 +228,10 @@ def check_net_04(ctx: AuditContext) -> tuple[str, str]:
 
     # Baseline mode omits bastion; report absence as fail so baseline vs hardened scores stay comparable (P6).
     if reachable:
-        if bastion_bindings:
+        if ctx.config.bastion_container and bastion_bindings:
             return "pass", f"SSH port {ssh_port} reachable in baseline mode (owned by {ctx.config.bastion_container})"
-        return "fail", f"SSH port {ssh_port} reachable in baseline mode but not owned by {ctx.config.bastion_container}"
+        owner = ctx.config.bastion_container or "bastion"
+        return "fail", f"SSH port {ssh_port} reachable in baseline mode but not owned by {owner}"
     if detail != "refused":
         return "skip", f"SSH port {ssh_port} probe inconclusive in baseline mode ({detail})"
     return "fail", f"bastion SSH absent in baseline mode (port {ssh_port} refused)"

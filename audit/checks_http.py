@@ -257,33 +257,44 @@ def check_http_03(ctx: AuditContext) -> tuple[str, str]:
     return _check_paths_404(ctx, ("/wp-login.php", "/phpmyadmin", "/xmlrpc.php"))
 
 
+def _throttled(obs: HttpObservation) -> tuple[str, str]:
+    return "skip", f"{obs.label} returned 429; rate-limited after the shared recovery wait"
+
+
 def check_http_04(ctx: AuditContext) -> tuple[str, str]:
     baseline = _ensure_baseline_health(ctx)
     if baseline and baseline.status == 429:
-        return "skip", "API still rate-limited after recovery wait"
+        return _throttled(baseline)
     probes = (("TRACE", "/api/health"), ("PUT", "/api/items"), ("DELETE", "/api/items"))
     bad: list[str] = []
+    limited: list[str] = []
     for method, path in probes:
         res = _request(ctx, "https", method, path, label=f"method:{method}", record=True)
         if res.observation is None:
             bad.append(f"{method} {path}:{res.error}")
+        elif res.observation.status == 429:
+            limited.append(res.observation.label)
         elif res.observation.status != 405:
             bad.append(f"{method} {path}={res.observation.status}")
     if bad:
         return "fail", f"expected 405 for disallowed methods; got {', '.join(bad)}"
+    if limited:
+        return "skip", f"{', '.join(limited)} returned 429; method checks rate-limited"
     return "pass", "TRACE, PUT, DELETE all returned 405"
 
 
 def check_http_05(ctx: AuditContext) -> tuple[str, str]:
     baseline = _ensure_baseline_health(ctx)
     if baseline and baseline.status == 429:
-        return "skip", "API still rate-limited after recovery wait"
+        return _throttled(baseline)
     path = "/api/nonexistent-aegis-probe"
     res = _request(ctx, "https", "GET", path, label="unknown_api_route", record=True)
     if res.observation is None:
         return "fail", f"unknown API probe failed: {res.error}"
 
     obs = res.observation
+    if obs.status == 429:
+        return _throttled(obs)
     if obs.status != 404:
         return "fail", f"{path} returned {obs.status}, expected 404"
 
@@ -305,9 +316,10 @@ def check_http_05(ctx: AuditContext) -> tuple[str, str]:
 
 
 def check_http_06(ctx: AuditContext) -> tuple[str, str]:
+    ctx.auth_request_id = ""
     baseline = _ensure_baseline_health(ctx)
     if baseline and baseline.status == 429:
-        return "skip", "API still rate-limited after recovery wait"
+        return _throttled(baseline)
     payload = b'{"title":"aegis-audit-probe"}'
     json_hdr = {"Content-Type": "application/json"}
 
@@ -323,6 +335,8 @@ def check_http_06(ctx: AuditContext) -> tuple[str, str]:
     )
     if unauth.observation is None:
         return "fail", f"unauthenticated POST /api/items failed: {unauth.error}"
+    if unauth.observation.status == 429:
+        return _throttled(unauth.observation)
     if unauth.observation.status != 401:
         return "fail", f"POST /api/items without token returned {unauth.observation.status}, expected 401"
 
@@ -331,8 +345,12 @@ def check_http_06(ctx: AuditContext) -> tuple[str, str]:
         headers={**json_hdr, "Authorization": f"Bearer {secrets.token_hex(32)}"},
         body=payload, label="items_wrong_token",
     )
-    if wrong.observation is None or wrong.observation.status != 401:
-        return "fail", "POST /api/items with invalid bearer token did not return 401"
+    if wrong.observation is None:
+        return "fail", f"invalid bearer POST /api/items failed: {wrong.error}"
+    if wrong.observation.status == 429:
+        return _throttled(wrong.observation)
+    if wrong.observation.status != 401:
+        return "fail", f"items_wrong_token returned {wrong.observation.status}, expected 401"
 
     if not ctx.config.token:
         return "skip", "401 without token verified; API_TOKEN missing so 201 positive control skipped"
@@ -353,6 +371,8 @@ def check_http_06(ctx: AuditContext) -> tuple[str, str]:
     )
     if auth.observation is None:
         return "fail", f"authenticated POST /api/items failed: {auth.error}"
+    if auth.observation.status == 429:
+        return _throttled(auth.observation)
     if auth.observation.status == 409:
         return "fail", "POST /api/items with valid token returned 409 (items store capacity full)"
     if auth.observation.status != 201:
@@ -365,7 +385,7 @@ def check_http_06(ctx: AuditContext) -> tuple[str, str]:
 def check_http_07(ctx: AuditContext) -> tuple[str, str]:
     baseline = _ensure_baseline_health(ctx)
     if baseline and baseline.status == 429:
-        return "skip", "API still rate-limited after recovery wait"
+        return _throttled(baseline)
     padding = b"a" * (LARGE_BODY_BYTES - len(b'{"title":""}'))
     body = b'{"title":"' + padding + b'"}'
     res = _request(
@@ -382,6 +402,8 @@ def check_http_07(ctx: AuditContext) -> tuple[str, str]:
         return "fail", f"oversized body probe failed: {res.error}"
 
     obs = res.observation
+    if obs.status == 429:
+        return _throttled(obs)
     if obs.status != 413:
         return "fail", f"1.1 MiB body returned {obs.status}, expected 413"
 
@@ -427,7 +449,7 @@ def check_http_08(ctx: AuditContext) -> tuple[str, str]:
     if baseline is None:
         return "skip", "baseline /api/health probe unavailable; cannot verify rate limit safely"
     if baseline.status == 429:
-        return "skip", "baseline /api/health already returned 429; wait for recovery and retry"
+        return _throttled(baseline)
     if not _is_health_ok(baseline):
         return "fail", f"baseline /api/health unhealthy (status={baseline.status}, expected 200 ok)"
 
@@ -447,7 +469,7 @@ def check_http_08(ctx: AuditContext) -> tuple[str, str]:
                 ctx.record_http_observation(res.observation)
                 return (
                     "skip",
-                    "first burst request already returned 429; rate-limit bucket not recovered, wait and retry",
+                    "burst_1 already returned 429; rate-limit bucket not recovered, wait and retry",
                 )
             if not _is_health_ok(res.observation):
                 return (

@@ -82,7 +82,10 @@ and baseline stack orchestration.
 ## Side effects
 
 - Before the burst, the first explicit API 429 triggers one 22-second wait and one retry.
-  A persistent 429 on health skips the dependent API probes. Burst requests never retry.
+  The entire run shares this wait. A remaining 429 skips the affected check and records
+  the request label and status. A throttled health control skips HTTP-04 through HTTP-08.
+  Independent failures still count. Burst requests and ambiguous POST errors never retry.
+  LOG-02 still checks for token leaks even when HTTP-06 lacks a confirmed 201.
 - `HTTP-06` requires 401 for both missing and random invalid credentials, then sends one authorized `POST /api/items` with `{"title":"aegis-audit-probe"}` when
   `API_TOKEN` is set. Run against disposable lab data; if the 500-item store is full, `HTTP-06`
   fails with an explicit HTTP `409` diagnostic. Each successful run consumes one slot.

@@ -1,0 +1,72 @@
+# Aegis - deliberately insecure baseline stack (lab-only, loopback-only).
+# Isolated from the hardened `aegis` project: separate project name, containers,
+# and bridge network. Do NOT deploy to a public, shared, or production host.
+name: aegis-baseline
+
+services:
+  edge-baseline:
+    build:
+      context: ./edge-baseline
+    container_name: aegis-baseline-edge
+    restart: "no"
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      # Loopback only (lab boundary; never bind wildcard IPv4/IPv6).
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8443:8443"
+    volumes:
+      # Same leaf certificate and key as hardened, mounted individually read-only
+      # so ca.key, id_ed25519, and other PKI files are never exposed to baseline.
+      - ./pki/out/edge.crt:/etc/nginx/pki/edge.crt:ro
+      - ./pki/out/edge.key:/etc/nginx/pki/edge.key:ro
+    networks:
+      - baseline-net
+    # Stock nginx:1.27-alpine runs as root on purpose (contrast with hardened UID 101).
+    mem_limit: 128m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8080/ | grep -q BASELINE && wget -q -O /dev/null http://127.0.0.1:8080/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  app:
+    image: "${APP_IMAGE:-aegis-baseline-app}"
+    build:
+      context: ./app
+    container_name: aegis-baseline-app
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      # Dedicated disposable lab token so baseline never inherits hardened API_TOKEN from .env.
+      API_TOKEN: "${BASELINE_API_TOKEN:?BASELINE_API_TOKEN is required - supply a disposable baseline token}"
+      TRUST_PROXY: "${TRUST_PROXY:-1}"
+    ports:
+      # NET-02: intentionally published on loopback 3001->3080 to demonstrate
+      # direct app exposure (3001 avoids the common development port 3000).
+      - "127.0.0.1:3001:3080"
+    networks:
+      - baseline-net
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3080/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 3s
+
+networks:
+  # Isolated bridge owned by aegis-baseline (not external, not shared with aegis).
+  baseline-net:
+    driver: bridge
