@@ -732,10 +732,11 @@ def run_workflow(
         for name in required_pki:
             pki_file = pki_dir / name
             if not pki_file.is_file():
+                task = "keys" if name == "authorized_keys" else "certs"
                 return fail(
                     2,
                     f"PKI file missing or not a regular file: pki/out/{name} "
-                    "(run .\\aegis.ps1 certs or make certs)",
+                    f"(run .\\aegis.ps1 {task} or make {task})",
                 )
 
         try:

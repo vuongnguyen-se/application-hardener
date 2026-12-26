@@ -26,23 +26,12 @@ ROTATE_CA="${ROTATE_CA:-0}"
 
 has() { [ -f "$OUT/$1" ]; }
 
-# Older layout kept the leaf directly in out/. Move a complete pair into out/edge/
-# once, unchanged, so upgrading never rotates a working certificate.
-if has edge.crt && has edge.key && ! has edge/edge.crt && ! has edge/edge.key; then
-    mkdir -p "$OUT/edge"
-    chmod 755 "$OUT/edge"
-    mv "$OUT/edge.crt" "$OUT/edge/edge.crt"
-    mv "$OUT/edge.key" "$OUT/edge/edge.key"
-    echo "pki: moved edge.crt and edge.key into $OUT/edge"
-fi
-
 ca_complete=0; has ca.crt && has ca.key && ca_complete=1
-leaf_complete=0; has edge/edge.crt && has edge/edge.key && leaf_complete=1
-empty=1; for f in ca.crt ca.key edge/edge.crt edge/edge.key; do has "$f" && empty=0; done
+empty=1; for f in ca.crt ca.key edge.crt edge.key edge/edge.crt edge/edge.key; do has "$f" && empty=0; done
 
 if [ "$ca_complete" -eq 0 ] && [ "$empty" -eq 0 ] && [ "$ROTATE_CA" != "1" ]; then
     echo "pki: ERROR: CA is incomplete in $OUT:" >&2
-    for f in ca.crt ca.key edge/edge.crt edge/edge.key; do
+    for f in ca.crt ca.key edge.crt edge.key edge/edge.crt edge/edge.key; do
         if has "$f"; then echo "  present  $f" >&2; else echo "  MISSING  $f" >&2; fi
     done
     cat >&2 <<'EOF'
@@ -55,6 +44,17 @@ EOF
     exit 2
 fi
 
+# Older layout kept the leaf directly in out/. Move the complete pair after
+# validating the CA state so refusing an incomplete CA leaves the files intact.
+if has edge.crt && has edge.key && ! has edge/edge.crt && ! has edge/edge.key; then
+    mkdir -p "$OUT/edge"
+    chmod 755 "$OUT/edge"
+    mv "$OUT/edge.crt" "$OUT/edge/edge.crt"
+    mv "$OUT/edge.key" "$OUT/edge/edge.key"
+    echo "pki: moved edge.crt and edge.key into $OUT/edge"
+fi
+
+leaf_complete=0; has edge/edge.crt && has edge/edge.key && leaf_complete=1
 if [ "$ROTATE_CA" != "1" ] && [ "$ca_complete" -eq 1 ] && [ "$leaf_complete" -eq 1 ] && [ "$FORCE" -eq 0 ]; then
     echo "pki: certificates already exist in $OUT (use --force to rotate the leaf)"
     exit 0

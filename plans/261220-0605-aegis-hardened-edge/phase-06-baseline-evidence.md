@@ -25,7 +25,7 @@ the README gets a short evidence table. This is the main portfolio artifact.
   directory listing enabled, a `.env` fixture exposed (`/srv/.env` -> 200), `TRACE` allowed.
 - **Baseline app exposure**: the hardened app image is published directly on `3001:3080`,
   showing why "app should not be published" matters. No bastion in baseline.
-- **Certs**: reuse `pki/out/edge.crt`/`edge.key` (same leaf, so the diff is about TLS config, not
+- **Certs**: reuse `pki/out/edge/edge.crt` and `pki/out/edge/edge.key` (same leaf, so the diff is about TLS config, not
   cert identity). Audit baseline with `--insecure` / `--mode baseline`.
 - **Mode expectations**: `--mode baseline` knows the baseline port set (8080 plain, 8443 weak,
   3001 published) and marks the hardened-only checks (SSH, redirect, headers, isolation) as
