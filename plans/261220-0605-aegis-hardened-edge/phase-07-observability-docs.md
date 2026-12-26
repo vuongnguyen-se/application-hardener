@@ -116,11 +116,11 @@ banned IP, lost key, suspected compromise).
 
 - [x] P7-01 `audit/logwatch.py` + `reports/traffic.md`
 - [x] P7-02 `aegis.ps1 traffic` + `status` enrichment
-- [ ] P7-03 `docs/ARCHITECTURE.md` with Mermaid + trust boundaries
-- [ ] P7-04 `docs/THREAT-MODEL.md` STRIDE -> control -> check ID
-- [ ] P7-05 `docs/RUNBOOK.md` with 8 executed procedures
+- [x] P7-03 `docs/ARCHITECTURE.md` with Mermaid + trust boundaries
+- [x] P7-04 `docs/THREAT-MODEL.md` STRIDE -> control -> check ID
+- [x] P7-05 `docs/RUNBOOK.md` with 8 executed procedures
 - [x] P7-06 `docs/DECISIONS.md` ADRs
-- [ ] P7-07 `docs/DOCKER-UFW.md` gotcha + local proof
+- [x] P7-07 `docs/DOCKER-UFW.md` gotcha + local proof
 - [x] P7-08 `SECURITY.md` + `CONTRIBUTING.md`
 - [ ] P7-09 README final pass
 - [x] P7-10 `compose.observability.yaml`: Loki + Alloy (replaces end-of-life Promtail) (volume-only, no socket) + Grafana provisioning + dashboard, behind `--profile obs`

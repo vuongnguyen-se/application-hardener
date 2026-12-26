@@ -126,11 +126,11 @@ P1 (A, everyone blocked)
 |------|----|------|-----|------|-----------|--------|
 | [x] | P7-01 | `audit/logwatch.py` -> `reports/traffic.md` | 1h | P6-06 | 6 sections with non-zero data, no PII claim | `.\aegis.ps1 traffic` |
 | [x] | P7-02 | `aegis.ps1 traffic` + enriched `status` | 0.5h | P7-01 | One screen: health, cert days, banaction, last verdict | `.\aegis.ps1 status` |
-| [ ] | P7-03 | `docs/ARCHITECTURE.md` + Mermaid + trust boundaries | 1h | P6-08 | Renders clean, matches compose exactly | Mermaid render |
+| [x] | P7-03 | `docs/ARCHITECTURE.md` + Mermaid + trust boundaries | 1h | P6-08 | Renders clean, matches compose exactly | Mermaid render |
 | [x] | P7-04 | `docs/THREAT-MODEL.md` STRIDE -> control -> check ID | 1h | P5-06 | Every control has check ID or "accepted" + residual risk | grep check IDs |
-| [ ] | P7-05 | `docs/RUNBOOK.md` with 8 **executed** procedures | 1.25h | P4-08, P6-06 | Real outputs pasted, no TBD | review |
+| [x] | P7-05 | `docs/RUNBOOK.md` with 8 **executed** procedures | 1.25h | P4-08, P6-06 | Real outputs pasted, no TBD | review |
 | [x] | P7-06 | `docs/DECISIONS.md` ADRs | 0.5h | - | 8 decisions with consequences | review |
-| [ ] | P7-07 | `docs/DOCKER-UFW.md` gotcha + local proof | 0.5h | P6-06 | Explains `DOCKER-USER`, shows only-edge-publishes evidence | review |
+| [x] | P7-07 | `docs/DOCKER-UFW.md` gotcha + local proof | 0.5h | P6-06 | Explains `DOCKER-USER`, shows only-edge-publishes evidence | review |
 | [x] | P7-08 | `SECURITY.md` + `CONTRIBUTING.md` | 0.25h | - | Ownership matrix, PR checklist, lab disclaimer | review |
 | [ ] | P7-09 | README final pass | 0.5h | P7-03...08 | 5-command quickstart works from clean clone | fresh clone test |
 | [x] | P7-10 | `compose.observability.yaml`: Loki + Alloy (replaces end-of-life Promtail; volume-only, no socket) + Grafana provisioning + dashboard, `--profile obs` | 1h | P7-01 | Loki healthy; no `docker.sock` mount | `docker compose --profile obs config -q` |
