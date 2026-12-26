@@ -724,19 +724,24 @@ def run_workflow(
             return fail(2, "baseline lab requires EDGE_HTTP_PORT=8080")
 
         # Require regular files (never directories) before Compose runs create_host_path mounts.
+        # The edge's leaf lives in pki/out/edge/, the only folder either edge mounts.
         pki_dir = cfg.repo_root / "pki" / "out"
-        required_pki = ["ca.crt", "edge.crt", "edge.key"]
+        required_pki = ["ca.crt", "edge/edge.crt", "edge/edge.key"]
         if mode == "evidence":
             required_pki.append("authorized_keys")
         for name in required_pki:
             pki_file = pki_dir / name
             if not pki_file.is_file():
-                return fail(2, f"PKI file missing or not a regular file: pki/out/{name}")
+                return fail(
+                    2,
+                    f"PKI file missing or not a regular file: pki/out/{name} "
+                    "(run .\\aegis.ps1 certs or make certs)",
+                )
 
         try:
-            expected_leaf_sha = pem_cert_sha256(pki_dir / "edge.crt")
+            expected_leaf_sha = pem_cert_sha256(pki_dir / "edge" / "edge.crt")
         except (OSError, ValueError):
-            return fail(2, "unable to parse pki/out/edge.crt")
+            return fail(2, "unable to parse pki/out/edge/edge.crt")
 
         # Detect leftovers from a previously killed baseline run.
         left_containers, left_networks, left_err = _list_project_resources(active_deps, env, BASELINE_PROJECT, 15.0)
@@ -1077,7 +1082,7 @@ def run_workflow(
                         else:
                             served_leaf, leaf_err = active_deps.leaf_fingerprint("127.0.0.1", FIXED_HTTPS_PORT, 5.0)
                             if leaf_err is not None or served_leaf != expected_leaf_sha:
-                                baseline_error = f"baseline leaf certificate mismatch ({leaf_err or 'fingerprint differs from pki/out/edge.crt'})"
+                                baseline_error = f"baseline leaf certificate mismatch ({leaf_err or 'fingerprint differs from pki/out/edge/edge.crt'})"
                             else:
                                 baseline_leaf_sha = served_leaf
                                 audit_res = active_deps.run_cmd(

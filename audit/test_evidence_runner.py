@@ -68,7 +68,9 @@ def _report_json(
     return json.dumps(p5.build_report(p5.AuditConfig(mode=mode), rows, ts), indent=2) + "\n"
 
 
-def _make_repo(tmp: Path, *, with_pki: bool = True, pki_is_dir: bool = False) -> Path:
+def _make_repo(
+    tmp: Path, *, with_pki: bool = True, pki_is_dir: bool = False, old_leaf_layout: bool = False
+) -> Path:
     for rel in ("compose.yaml", "compose.baseline.yaml", "edge-baseline/Dockerfile", "edge-baseline/nginx.conf"):
         target = tmp / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -76,13 +78,14 @@ def _make_repo(tmp: Path, *, with_pki: bool = True, pki_is_dir: bool = False) ->
     (tmp / ".env").write_text(f"API_TOKEN={HARDENED_FAKE_TOKEN}\n", encoding="utf-8")
     if with_pki:
         pki = tmp / "pki" / "out"
-        pki.mkdir(parents=True, exist_ok=True)
+        leaf = pki if old_leaf_layout else pki / "edge"
+        leaf.mkdir(parents=True, exist_ok=True)
         if pki_is_dir:
-            (pki / "edge.crt").mkdir()
+            (leaf / "edge.crt").mkdir()
         else:
             (pki / "ca.crt").write_text(FAKE_CERT_PEM, encoding="utf-8")
-            (pki / "edge.crt").write_text(FAKE_CERT_PEM, encoding="utf-8")
-            (pki / "edge.key").write_text("fake-key", encoding="utf-8")
+            (leaf / "edge.crt").write_text(FAKE_CERT_PEM, encoding="utf-8")
+            (leaf / "edge.key").write_text("fake-key", encoding="utf-8")
             (pki / "authorized_keys").write_text("ssh-ed25519 AAAA fake\n", encoding="utf-8")
     reports = tmp / "reports"
     reports.mkdir(exist_ok=True)
@@ -680,6 +683,14 @@ with patch.object(Path, "home", return_value=Path(home)):
             rc, msg = er.run_workflow("baseline", er.RunnerConfig(repo_root=repo), _FakeHarness().deps(), base_env={})
             self.assertEqual(rc, 2)
             self.assertIn("not a regular file", msg)
+
+        # A leaf still in the old place (pki/out/edge.crt) is not accepted; certs moves it.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _make_repo(Path(tmp), old_leaf_layout=True)
+            rc, msg = er.run_workflow("baseline", er.RunnerConfig(repo_root=repo), _FakeHarness().deps(), base_env={})
+            self.assertEqual(rc, 2)
+            self.assertIn("pki/out/edge/edge.crt", msg)
+            self.assertIn("certs", msg)
 
     def test_baseline_token_isolation_and_no_secret_leak(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
