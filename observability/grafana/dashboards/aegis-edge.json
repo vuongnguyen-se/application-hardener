@@ -286,10 +286,17 @@
           "unit": "short",
           "custom": {
             "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "barAlignment": 0,
+            "showPoints": "always",
+            "pointSize": 6,
+            "insertNulls": 60000,
+            "spanNulls": false,
             "stacking": {
-              "mode": "normal"
-            },
-            "fillOpacity": 80
+              "mode": "normal",
+              "group": "A"
+            }
           }
         },
         "overrides": []
@@ -335,7 +342,21 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "barAlignment": 0,
+            "showPoints": "always",
+            "pointSize": 6,
+            "insertNulls": 60000,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
         },
         "overrides": []
       },
@@ -401,22 +422,14 @@
       },
       "transformations": [
         {
-          "id": "reduce",
-          "options": {
-            "reducers": [
-              "lastNotNull"
-            ],
-            "mode": "seriesToRows",
-            "includeTimeField": false
-          }
-        },
-        {
           "id": "organize",
           "options": {
+            "excludeByName": {
+              "Time": true
+            },
             "renameByName": {
-              "Field": "Path",
-              "Last *": "Requests",
-              "Last": "Requests"
+              "path": "Path",
+              "Value #A": "Requests"
             }
           }
         },
@@ -493,22 +506,14 @@
       },
       "transformations": [
         {
-          "id": "reduce",
-          "options": {
-            "reducers": [
-              "lastNotNull"
-            ],
-            "mode": "seriesToRows",
-            "includeTimeField": false
-          }
-        },
-        {
           "id": "organize",
           "options": {
+            "excludeByName": {
+              "Time": true
+            },
             "renameByName": {
-              "Field": "User agent",
-              "Last *": "Requests",
-              "Last": "Requests"
+              "user_agent": "User agent",
+              "Value #A": "Requests"
             }
           }
         },
