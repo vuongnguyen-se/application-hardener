@@ -100,8 +100,8 @@ release with a demo script and screenshots.
 
 - [x] P8-01 `.hadolint.yaml` + `ci.yml` lint jobs
 - [x] P8-02 `smoke` job with audit + artifact upload + verdict gate
-- [ ] P8-03 `gitleaks` config with justified fixture allowlist
-- [ ] P8-04 `trivy config` gate (HIGH/CRITICAL)
+- [x] P8-03 `gitleaks` config with justified fixture allowlist
+- [x] P8-04 `trivy config` gate (HIGH/CRITICAL)
 - [ ] P8-05 Ansible role `hardened_web` (ufw, sshd, nginx, tls, sysctl, updates, fail2ban)
 - [ ] P8-06 Ansible lint + syntax-check evidence, `docs/VPS.md` (real-host run deferred, no VPS yet)
 - [ ] P8-07 `docs/DEMO.md` + screenshots/GIF

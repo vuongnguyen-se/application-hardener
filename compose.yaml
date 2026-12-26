@@ -18,8 +18,9 @@ services:
       # Fixed: the HTTP redirect targets 8443 (port contract, no override).
       - "127.0.0.1:8443:8443"
     volumes:
-      # TLS material from `aegis.ps1 certs`; read-only inside the container.
-      - ./pki/out:/etc/nginx/pki:ro
+      # Only the edge's own certificate and key from `aegis.ps1 certs`, read-only.
+      # Never all of pki/out: ca.key and the lab SSH key live there (threat model F1).
+      - ./pki/out/edge:/etc/nginx/pki:ro
       # JSON access log, shared with the audit and the observability profile.
       - edge-logs:/var/log/nginx
     networks:

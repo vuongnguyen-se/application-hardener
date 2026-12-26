@@ -92,8 +92,8 @@ the app listens on **3080** inside its own network namespace, and nothing on thi
 | 4 | [Bastion & SSH](./phase-04-bastion-ssh.md) | Dev A | 5h | Done (PR #7) |
 | 5 | [Audit Harness](./phase-05-audit-harness.md) | Dev B | 8h | Done (PR #6) |
 | 6 | [Baseline vs Hardened Evidence](./phase-06-baseline-evidence.md) | Dev B | 5h | Done (PR #16) |
-| 7 | [Observability, Threat Model & Runbook](./phase-07-observability-docs.md) | Dev A | 7h | In progress (PR #9, PR #11) |
-| 8 | [CI, Ansible Path & Release](./phase-08-ci-iac-release.md) | Both | 6h | Pending |
+| 7 | [Observability, Threat Model & Runbook](./phase-07-observability-docs.md) | Dev A | 7h | In progress (PR #9, PR #11 merged) |
+| 8 | [CI, Ansible Path & Release](./phase-08-ci-iac-release.md) | Both | 6h | In progress (PR #15, PR #17 merged) |
 
 Dependency order: `1 -> 2`, `1 -> 3`, `2 + 3 -> 5`, `1 -> 4`, `4 + 5 -> 6`, `2..6 -> 7`, `7 -> 8`.
 Phases 2 and 3 run in parallel. Phases 4 and 5 run in parallel.
