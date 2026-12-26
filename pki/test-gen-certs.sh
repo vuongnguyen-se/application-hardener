@@ -80,6 +80,15 @@ check "old layout: reports the move" grep -q "moved edge.crt and edge.key" "$D/l
 before="$(snap)"; gen
 check "old layout: following run is a no-op" test "$before" = "$(snap)"
 
+# 10. Old-layout files count as existing PKI, even when only one leaf file remains.
+mv "$O/edge/edge.crt" "$O/edge.crt"; mv "$O/edge/edge.key" "$O/edge.key"; rmdir "$O/edge"
+rm "$O/ca.key"; before="$(snap)"
+gen; rc=$?
+check "old layout without CA key: exits 2 and changes nothing" test "$rc" -eq 2 -a "$before" = "$(snap)"
+rm "$O/ca.crt" "$O/edge.key"; before="$(snap)"
+gen; rc=$?
+check "partial old layout without CA: exits 2 and changes nothing" test "$rc" -eq 2 -a "$before" = "$(snap)"
+
 echo "---"
 echo "passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ]

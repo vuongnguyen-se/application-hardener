@@ -80,10 +80,10 @@ def _make_repo(
         pki = tmp / "pki" / "out"
         leaf = pki if old_leaf_layout else pki / "edge"
         leaf.mkdir(parents=True, exist_ok=True)
+        (pki / "ca.crt").write_text(FAKE_CERT_PEM, encoding="utf-8")
         if pki_is_dir:
             (leaf / "edge.crt").mkdir()
         else:
-            (pki / "ca.crt").write_text(FAKE_CERT_PEM, encoding="utf-8")
             (leaf / "edge.crt").write_text(FAKE_CERT_PEM, encoding="utf-8")
             (leaf / "edge.key").write_text("fake-key", encoding="utf-8")
             (pki / "authorized_keys").write_text("ssh-ed25519 AAAA fake\n", encoding="utf-8")
@@ -682,6 +682,7 @@ with patch.object(Path, "home", return_value=Path(home)):
             repo = _make_repo(Path(tmp), pki_is_dir=True)
             rc, msg = er.run_workflow("baseline", er.RunnerConfig(repo_root=repo), _FakeHarness().deps(), base_env={})
             self.assertEqual(rc, 2)
+            self.assertIn("pki/out/edge/edge.crt", msg)
             self.assertIn("not a regular file", msg)
 
         # A leaf still in the old place (pki/out/edge.crt) is not accepted; certs moves it.
