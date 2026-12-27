@@ -124,6 +124,13 @@ networks:
   # Carries the published edge port.
   edge-net:
     driver: bridge
+    # Fixed subnet so the optional tunnel (compose.tunnel.yaml) has a fixed address,
+    # 10.89.250.10, that edge/nginx.conf can trust. Containers get addresses from the
+    # upper half only, so nothing else can take .10.
+    ipam:
+      config:
+        - subnet: 10.89.250.0/24
+          ip_range: 10.89.250.128/25
   # Internal: no route to the internet for app containers.
   app-net:
     driver: bridge

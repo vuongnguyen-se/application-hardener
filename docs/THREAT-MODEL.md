@@ -39,6 +39,7 @@ How to read a row: **threat -> control -> check -> residual risk**. A check colu
 | AC4 | Compromised edge | Code execution as UID 101 inside `aegis-edge` | Read keys, reach the app and the bastion |
 | AC5 | Malicious insider | Holds the token or the `ops` key | Misuse access, then deny it |
 | AC6 | Host compromise | Admin or `docker` group on the host | Everything. Out of scope (see A5) |
+| AC7 | Internet visitor through the optional tunnel | HTTPS via Cloudflare to the edge, only while a tunnel runs ([TUNNEL.md](TUNNEL.md)) | As AC1 and AC2, from anywhere |
 
 ## Trust boundaries
 
@@ -50,6 +51,7 @@ How to read a row: **threat -> control -> check -> residual risk**. A check colu
 | B4 | Bastion -> app (`app-net`) | Operator traffic to `app:3080` | Internal network, no other route |
 | B5 | Containers -> internet | Outbound traffic | `app-net` is `internal: true` with an isolated gateway; bastion iptables egress lock |
 | B6 | Container -> host | Kernel, mounts, Docker | Non-root users, `cap_drop: ALL`, `no-new-privileges`, read-only roots, resource limits |
+| B7 | Cloudflare -> edge (optional tunnel) | `cloudflared` on `edge-net` to `edge:8443` | `cloudflared` on `edge-net` only, edge TLS checked against the lab CA, `CF-Connecting-IP` trusted only from the tunnel's fixed address |
 
 ## STRIDE table
 
@@ -125,6 +127,7 @@ How to read a row: **threat -> control -> check -> residual risk**. A check colu
 | A3 | No WAF | The edge allowlists methods and paths, and the app accepts one strict schema (ADR 8) | WAF or a CDN in front of the edge |
 | A4 | `TRUST_PROXY` trusts any `app-net` peer | Peers on `app-net` are our own containers (ADR 14) | Trust only the edge address |
 | A5 | Host compromise or `docker` group access | Anyone in the `docker` group is root on the host; out of scope | Dedicated host, rootless Docker, audited admin access |
+| A6 | Cloudflare decrypts tunnel traffic | Only while the optional tunnel runs; no other way to publish without a public IP (ADR 23) | Own public IP or VPS with ACME certificates, or Cloudflare with mTLS to the origin |
 
 ## Findings from this review
 

@@ -80,7 +80,9 @@ flowchart LR
 Every published port is on 127.0.0.1 only. `up` creates a lab CA and edge certificate in
 `pki/out/` and a lab SSH key: see [`docs/tls.md`](./docs/tls.md) and [`docs/ssh.md`](./docs/ssh.md).
 An optional log viewer (Loki, Alloy, Grafana on `127.0.0.1:3002`) starts with `obs-up`:
-see [`docs/OBSERVABILITY.md`](./docs/OBSERVABILITY.md). Full diagrams, networks and trust
+see [`docs/OBSERVABILITY.md`](./docs/OBSERVABILITY.md). To let people reach the edge from the
+internet without opening a port, an optional Cloudflare Tunnel starts with `tunnel-quick` (test
+address) or `tunnel-up` (your domain): see [`docs/TUNNEL.md`](./docs/TUNNEL.md). Full diagrams, networks and trust
 boundaries: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md).
 
 ## Evidence: baseline vs hardened
@@ -128,6 +130,7 @@ The full STRIDE table lists controls, audit coverage and residual risks:
 |---|---|
 | See what the edge is doing: `status`, `traffic`, the log viewer | [`docs/OBSERVABILITY.md`](./docs/OBSERVABILITY.md) |
 | Fix something that broke: expired certificate, lost key, banned IP, unhealthy edge, compromised app, leaked token, full disk, rebuild | [`docs/RUNBOOK.md`](./docs/RUNBOOK.md) |
+| Make the edge reachable from the internet through Cloudflare Tunnel | [`docs/TUNNEL.md`](./docs/TUNNEL.md) |
 | Understand why published ports skip UFW, and how Aegis avoids it | [`docs/DOCKER-UFW.md`](./docs/DOCKER-UFW.md) |
 | Run and extend the audit | [`docs/AUDIT.md`](./docs/AUDIT.md) |
 | Use the API | [`docs/api.md`](./docs/api.md) |

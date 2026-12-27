@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- An optional Cloudflare Tunnel that makes the edge reachable from the internet
+  without opening a port. The edge counts each visitor by their own address. See
+  the [tunnel guide](docs/TUNNEL.md).
+
 ### Deferred
 
 - Real-VPS idempotence run of the Ansible role over SSH. The Ubuntu runner used
