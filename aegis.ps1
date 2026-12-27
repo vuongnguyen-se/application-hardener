@@ -90,6 +90,15 @@ function Invoke-TunnelCompose {
     }
 }
 
+# The tunnel joins a running stack and never recreates it (that would restart the app
+# and drop its in-memory items), so it starts with --no-deps after this check.
+function Assert-EdgeRunning {
+    $health = & docker inspect -f '{{.State.Health.Status}}' aegis-edge 2>$null
+    if ($LASTEXITCODE -ne 0 -or "$health" -ne 'healthy') {
+        Fail 'The stack is not running: .\aegis.ps1 up first.'
+    }
+}
+
 function Get-QuickTunnelUrl {
     $ErrorActionPreference = 'Continue'
     $logs = & docker logs aegis-tunnel-quick 2>&1 | Out-String
@@ -558,9 +567,10 @@ switch ($Command) {
     'tunnel-quick' {
         Assert-Docker
         Assert-Env
+        Assert-EdgeRunning
         & docker rm -f aegis-tunnel 2>$null | Out-Null
         Write-Step 'Starting a quick tunnel (testing only)'
-        Invoke-TunnelCompose @('up', '-d', 'tunnel-quick')
+        Invoke-TunnelCompose @('up', '-d', '--no-deps', 'tunnel-quick')
         $url = ''
         for ($i = 0; $i -lt 30 -and -not $url; $i++) {
             Start-Sleep -Seconds 2
@@ -575,9 +585,10 @@ switch ($Command) {
         if (-not $env:CF_TUNNEL_TOKEN -and -not (Get-EnvValue 'CF_TUNNEL_TOKEN' '')) {
             Fail 'CF_TUNNEL_TOKEN is not set: create a tunnel in Cloudflare Zero Trust and put its token in .env (docs/TUNNEL.md).'
         }
+        Assert-EdgeRunning
         & docker rm -f aegis-tunnel-quick 2>$null | Out-Null
         Write-Step 'Starting the named tunnel'
-        Invoke-TunnelCompose @('up', '-d', 'tunnel')
+        Invoke-TunnelCompose @('up', '-d', '--no-deps', 'tunnel')
         Invoke-TunnelCompose @('ps', 'tunnel')
     }
     'tunnel-down' {

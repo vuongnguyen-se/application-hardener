@@ -10,9 +10,6 @@
 x-tunnel: &tunnel
   image: cloudflare/cloudflared:2026.12.2
   restart: unless-stopped
-  depends_on:
-    edge:
-      condition: service_healthy
   volumes:
     # The lab CA certificate only (public), so cloudflared verifies the edge's TLS.
     # Never all of pki/out: ca.key and the lab SSH key live there.
