@@ -221,3 +221,18 @@ To change a decision, add a new entry that supersedes the old one; do not rewrit
   PRs are squash-merged.
 - **Consequences:** review comments keep pointing at real commits. Branch history has merge
   commits, but the squash keeps `main` linear.
+
+## 23. Optional Cloudflare Tunnel for public access
+
+- **Context:** the stack publishes on `127.0.0.1` only; the project has no public IP or domain
+  yet, but needs to be reachable by other people.
+- **Decision:** an opt-in `cloudflared` service in `compose.tunnel.yaml`, layered on the main
+  project so it can join `edge-net` (and no other network). It has a fixed address,
+  `10.89.250.10`, outside Docker's dynamic range on that network, and the edge trusts
+  `CF-Connecting-IP` from that address only. Two modes: a quick tunnel for tests, a named
+  tunnel with `CF_TUNNEL_TOKEN` for a real domain. It starts with `--no-deps`, so it never
+  recreates the edge or the app.
+- **Consequences:** rate limits and logs stay per visitor behind the tunnel. Cloudflare sees
+  decrypted traffic while the tunnel runs (threat model A6). The audit's port check is
+  unaffected because the tunnel publishes no port. The named tunnel is untested until a domain
+  exists.
