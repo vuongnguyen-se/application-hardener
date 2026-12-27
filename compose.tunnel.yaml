@@ -1,0 +1,67 @@
+# Optional Cloudflare Tunnel: publishes the edge on the internet without opening a port.
+# Layered on compose.yaml in the same project (aegis), so it joins edge-net:
+#   make tunnel-quick   temporary *.trycloudflare.com address, no account (testing only)
+#   make tunnel-up      named tunnel on your own domain (needs CF_TUNNEL_TOKEN)
+#   make tunnel-down
+# cloudflared dials out to Cloudflare and forwards to https://edge:8443 over edge-net.
+# It is not on app-net or mgmt-net, so it can reach the edge and nothing else; the
+# edge ports stay bound to 127.0.0.1. Guide: docs/TUNNEL.md.
+
+x-tunnel: &tunnel
+  image: cloudflare/cloudflared:2026.12.2
+  restart: unless-stopped
+  depends_on:
+    edge:
+      condition: service_healthy
+  volumes:
+    # The lab CA certificate only (public), so cloudflared verifies the edge's TLS.
+    # Never all of pki/out: ca.key and the lab SSH key live there.
+    - ./pki/out/ca.crt:/etc/cloudflared/ca.crt:ro
+  networks:
+    edge-net:
+      # Fixed: edge/nginx.conf trusts CF-Connecting-IP from this address only.
+      ipv4_address: 10.89.250.10
+  # The image runs as nonroot (65532) and writes nothing to disk.
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  mem_limit: 128m
+  pids_limit: 64
+
+services:
+  # Named tunnel: routes and hostname are set in the Cloudflare dashboard.
+  tunnel:
+    <<: *tunnel
+    container_name: aegis-tunnel
+    profiles: [tunnel]
+    environment:
+      TUNNEL_TOKEN: ${CF_TUNNEL_TOKEN:-}
+    command:
+      - tunnel
+      - --no-autoupdate
+      - --protocol
+      - http2
+      - --origin-ca-pool
+      - /etc/cloudflared/ca.crt
+      - --origin-server-name
+      - localhost
+      - run
+
+  # Quick tunnel: random address that changes on every start. Not for real users.
+  tunnel-quick:
+    <<: *tunnel
+    container_name: aegis-tunnel-quick
+    profiles: [tunnel-quick]
+    command:
+      - tunnel
+      - --no-autoupdate
+      - --protocol
+      - http2
+      - --origin-ca-pool
+      - /etc/cloudflared/ca.crt
+      - --origin-server-name
+      - localhost
+      - --url
+      - https://edge:8443

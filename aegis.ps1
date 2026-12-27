@@ -14,7 +14,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'certs', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'keys', 'ssh', 'brute', 'unban', 'audit', 'audit:baseline', 'baseline', 'evidence', 'traffic', 'obs-up', 'obs-down', 'obs-status')]
+    [ValidateSet('help', 'certs', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'keys', 'ssh', 'brute', 'unban', 'audit', 'audit:baseline', 'baseline', 'evidence', 'traffic', 'obs-up', 'obs-down', 'obs-status', 'tunnel-quick', 'tunnel-up', 'tunnel-down', 'tunnel-status')]
     [string]$Command = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -28,6 +28,7 @@ $Root = $PSScriptRoot
 $ComposeFile = Join-Path $Root 'compose.yaml'
 $EnvFile = Join-Path $Root '.env'
 $ObsFile = Join-Path $Root 'compose.observability.yaml'
+$TunnelFile = Join-Path $Root 'compose.tunnel.yaml'
 
 function Write-Step {
     param([string]$Message)
@@ -77,6 +78,24 @@ function Invoke-ObsCompose {
     if ($LASTEXITCODE -ne 0) {
         Fail ("docker compose (obs) {0} failed (exit {1})" -f ($ComposeArgs -join ' '), $LASTEXITCODE)
     }
+}
+
+# The optional Cloudflare Tunnel is layered on compose.yaml (same project).
+function Invoke-TunnelCompose {
+    param([string[]]$ComposeArgs)
+    $ErrorActionPreference = 'Continue'
+    & docker compose -f $ComposeFile -f $TunnelFile --profile tunnel --profile tunnel-quick @ComposeArgs
+    if ($LASTEXITCODE -ne 0) {
+        Fail ("docker compose (tunnel) {0} failed (exit {1})" -f ($ComposeArgs -join ' '), $LASTEXITCODE)
+    }
+}
+
+function Get-QuickTunnelUrl {
+    $ErrorActionPreference = 'Continue'
+    $logs = & docker logs aegis-tunnel-quick 2>&1 | Out-String
+    $found = [regex]::Matches($logs, 'https://[a-z0-9-]+\.trycloudflare\.com')
+    if ($found.Count -gt 0) { return $found[$found.Count - 1].Value }
+    return ''
 }
 
 # Grafana is the only obs image with a shell and wget, so it checks Loki and
@@ -398,6 +417,10 @@ Commands:
   obs-up      Start the opt-in log viewer: Loki, Alloy, Grafana on 127.0.0.1:3002 (needs GRAFANA_ADMIN_PASSWORD)
   obs-down    Stop and remove the log viewer containers (log data kept)
   obs-status  Log viewer containers and readiness
+  tunnel-quick   Public *.trycloudflare.com address via a quick tunnel (testing only; changes each start)
+  tunnel-up      Named Cloudflare Tunnel on your own domain (needs CF_TUNNEL_TOKEN, see docs/TUNNEL.md)
+  tunnel-down    Stop the tunnel; the stack keeps running on 127.0.0.1
+  tunnel-status  Tunnel container and, for a quick tunnel, its address
   config    Print the resolved compose configuration
   keys      Generate or check the lab SSH keypair + authorized_keys in pki/out (kept if valid)
   ssh       Open a shell on the bastion as ops (or run: ssh <command>)
@@ -476,7 +499,7 @@ switch ($Command) {
     'down' {
         Assert-Docker
         Assert-Env
-        Invoke-Compose @('down')
+        Invoke-Compose @('down', '--remove-orphans')
     }
     'ps' {
         Assert-Docker
@@ -531,6 +554,42 @@ switch ($Command) {
         Assert-Env
         Invoke-ObsCompose @('ps')
         Show-ObsStatus
+    }
+    'tunnel-quick' {
+        Assert-Docker
+        Assert-Env
+        & docker rm -f aegis-tunnel 2>$null | Out-Null
+        Write-Step 'Starting a quick tunnel (testing only)'
+        Invoke-TunnelCompose @('up', '-d', 'tunnel-quick')
+        $url = ''
+        for ($i = 0; $i -lt 30 -and -not $url; $i++) {
+            Start-Sleep -Seconds 2
+            $url = Get-QuickTunnelUrl
+        }
+        if (-not $url) { Fail 'No tunnel address yet. Run: .\aegis.ps1 tunnel-status' }
+        Write-Host "Public address: $url"
+    }
+    'tunnel-up' {
+        Assert-Docker
+        Assert-Env
+        if (-not $env:CF_TUNNEL_TOKEN -and -not (Get-EnvValue 'CF_TUNNEL_TOKEN' '')) {
+            Fail 'CF_TUNNEL_TOKEN is not set: create a tunnel in Cloudflare Zero Trust and put its token in .env (docs/TUNNEL.md).'
+        }
+        & docker rm -f aegis-tunnel-quick 2>$null | Out-Null
+        Write-Step 'Starting the named tunnel'
+        Invoke-TunnelCompose @('up', '-d', 'tunnel')
+        Invoke-TunnelCompose @('ps', 'tunnel')
+    }
+    'tunnel-down' {
+        Assert-Docker
+        Assert-Env
+        Invoke-TunnelCompose @('rm', '-sf', 'tunnel', 'tunnel-quick')
+    }
+    'tunnel-status' {
+        Assert-Docker
+        & docker ps -a --filter 'name=aegis-tunnel' --format 'table {{.Names}}\t{{.Status}}'
+        $url = Get-QuickTunnelUrl
+        if ($url) { Write-Host "Quick tunnel address: $url" }
     }
     'reset' {
         Assert-Docker

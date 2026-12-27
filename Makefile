@@ -4,13 +4,15 @@ COMPOSE_FILE ?= compose.yaml
 DC := docker compose -f $(COMPOSE_FILE)
 # Log viewer: its own Compose project (aegis-obs).
 DC_OBS := docker compose -f compose.observability.yaml
+# Optional Cloudflare Tunnel: layered on compose.yaml, same project (aegis).
+DC_TUNNEL := $(DC) -f compose.tunnel.yaml --profile tunnel --profile tunnel-quick
 # $(call gen_certs,<flags>): run pki/gen-certs.sh in alpine (host needs no openssl).
 gen_certs = docker run --rm -v "$(CURDIR)/pki:/pki" alpine:3.24 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh $(1)"
 
 ENV_FILE := .env
 PYTHON ?= python3
 
-.PHONY: help certs check-https-port pki-dir pki-ready prepare up down ps logs restart status config reset keys audit baseline audit\:baseline evidence traffic obs-up obs-down obs-status
+.PHONY: help certs check-https-port pki-dir pki-ready prepare up down ps logs restart status config reset keys audit baseline audit\:baseline evidence traffic obs-up obs-down obs-status tunnel-quick tunnel-up tunnel-down tunnel-status
 
 ## help: list targets
 help:
@@ -50,7 +52,7 @@ up: prepare
 
 ## down: stop and remove containers and networks (volumes kept)
 down:
-	$(DC) down
+	$(DC) down --remove-orphans
 
 ## ps: show container status
 ps:
@@ -114,6 +116,33 @@ obs-up:
 ## obs-down: stop and remove the log viewer containers (log data kept)
 obs-down:
 	$(DC_OBS) down
+
+## tunnel-quick: public *.trycloudflare.com address through a quick tunnel (testing only; changes on every start)
+tunnel-quick:
+	-@$(DC_TUNNEL) rm -sf tunnel >/dev/null 2>&1
+	$(DC_TUNNEL) up -d tunnel-quick
+	@echo "Waiting for the tunnel address..."; \
+	for i in $$(seq 30); do \
+	  url=$$(docker logs aegis-tunnel-quick 2>&1 | grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' | tail -n 1); \
+	  [ -n "$$url" ] && { echo "Public address: $$url"; exit 0; }; sleep 2; \
+	done; echo "No address yet: run make tunnel-status"; exit 1
+
+## tunnel-up: named tunnel on your own domain (needs CF_TUNNEL_TOKEN; see docs/TUNNEL.md)
+tunnel-up:
+	@[ -n "$$CF_TUNNEL_TOKEN" ] || grep -q '^[[:space:]]*CF_TUNNEL_TOKEN[[:space:]]*=[[:space:]]*[^[:space:]]' $(ENV_FILE) 2>/dev/null || \
+	  { echo "CF_TUNNEL_TOKEN is not set: create a tunnel in Cloudflare Zero Trust and put its token in $(ENV_FILE) (docs/TUNNEL.md)"; exit 1; }
+	-@$(DC_TUNNEL) rm -sf tunnel-quick >/dev/null 2>&1
+	$(DC_TUNNEL) up -d tunnel
+	@$(DC_TUNNEL) ps tunnel
+
+## tunnel-down: stop and remove the tunnel (the stack keeps running on 127.0.0.1)
+tunnel-down:
+	$(DC_TUNNEL) rm -sf tunnel tunnel-quick
+
+## tunnel-status: tunnel container and, for a quick tunnel, its address
+tunnel-status:
+	@docker ps -a --filter name=aegis-tunnel --format 'table {{.Names}}\t{{.Status}}'
+	@docker logs aegis-tunnel-quick 2>&1 | grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' | tail -n 1 || true
 
 ## obs-status: log viewer containers and readiness (checked from the Grafana container)
 obs-status:
