@@ -69,12 +69,15 @@ tunnel uses the same container, network, address and TLS check, and was tested a
 | Reaches the edge and nothing else | `cloudflared` is on `edge-net` only. The app (`app-net`) and the bastion (`mgmt-net`) are on networks it is not part of, so even a hijacked `cloudflared` cannot reach them. |
 | Bastion never public | SSH is not routed through the tunnel. Admin access stays on the host. |
 | Edge TLS still checked | `cloudflared` verifies the edge certificate against the lab CA. It mounts `pki/out/ca.crt` only, never the CA key or the SSH key. |
-| Each visitor counted by their own address | Cloudflare sends the visitor's address in `CF-Connecting-IP`. The edge reads it **only from the tunnel's fixed address**, `10.89.250.10` (`edge/nginx.conf`). Rate limits, the access log and fail2ban then see each visitor, not the tunnel. |
+| Each visitor counted by their own address | Cloudflare sends the visitor's address in `CF-Connecting-IP`. The edge reads it **only from the tunnel's fixed address**, `10.89.250.10` (`edge/nginx.conf`). Nginx rate limits and the access log then see each visitor, not the tunnel. (fail2ban only watches SSH logins on the bastion, so it does not see web visitors.) |
 | The header cannot be faked | From any other peer the edge ignores `CF-Connecting-IP`. Docker hands out `edge-net` addresses from `10.89.250.128/25` only, so no other container can get `.10`. A visitor who sends the header through Cloudflare is refused by Cloudflare. |
 | Same container hardening | Non-root (UID 65532), read-only root filesystem, `cap_drop: ALL`, `no-new-privileges`, 128 MiB memory, 64 processes. |
 
 `audit/test_tunnel_compose.py` fails CI if any of these change in `compose.tunnel.yaml`,
-`compose.yaml` or `edge/nginx.conf`.
+`compose.yaml` or `edge/nginx.conf`. `audit/test_compose_resolved.py` checks the same
+properties on the model Docker Compose resolves, so a service-level override fails too.
+`scripts/test-aegis-tunnel.ps1` runs the `aegis.ps1` tunnel commands on Windows
+PowerShell 5.1 against a fake Docker CLI.
 
 ## What changes when it is on
 

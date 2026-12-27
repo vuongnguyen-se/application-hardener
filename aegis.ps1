@@ -93,9 +93,21 @@ function Invoke-TunnelCompose {
 # The tunnel joins a running stack and never recreates it (that would restart the app
 # and drop its in-memory items), so it starts with --no-deps after this check.
 function Assert-EdgeRunning {
+    $ErrorActionPreference = 'Continue'
     $health = & docker inspect -f '{{.State.Health.Status}}' aegis-edge 2>$null
     if ($LASTEXITCODE -ne 0 -or "$health" -ne 'healthy') {
         Fail 'The stack is not running: .\aegis.ps1 up first.'
+    }
+}
+
+# Only one tunnel runs at a time, so each start first removes the other one. On a
+# clean stack it does not exist yet: that is a no-op, any other Docker error stops.
+function Remove-TunnelContainer {
+    param([string]$Name)
+    $ErrorActionPreference = 'Continue'
+    $output = & docker rm -f $Name 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -and $output -notmatch 'No such container') {
+        Fail ("docker rm -f {0} failed (exit {1}): {2}" -f $Name, $LASTEXITCODE, $output.Trim())
     }
 }
 
@@ -568,7 +580,7 @@ switch ($Command) {
         Assert-Docker
         Assert-Env
         Assert-EdgeRunning
-        & docker rm -f aegis-tunnel 2>$null | Out-Null
+        Remove-TunnelContainer 'aegis-tunnel'
         Write-Step 'Starting a quick tunnel (testing only)'
         Invoke-TunnelCompose @('up', '-d', '--no-deps', 'tunnel-quick')
         $url = ''
@@ -586,7 +598,7 @@ switch ($Command) {
             Fail 'CF_TUNNEL_TOKEN is not set: create a tunnel in Cloudflare Zero Trust and put its token in .env (docs/TUNNEL.md).'
         }
         Assert-EdgeRunning
-        & docker rm -f aegis-tunnel-quick 2>$null | Out-Null
+        Remove-TunnelContainer 'aegis-tunnel-quick'
         Write-Step 'Starting the named tunnel'
         Invoke-TunnelCompose @('up', '-d', '--no-deps', 'tunnel')
         Invoke-TunnelCompose @('ps', 'tunnel')
