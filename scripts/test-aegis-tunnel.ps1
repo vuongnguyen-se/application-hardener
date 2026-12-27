@@ -174,3 +174,5 @@ if ($script:Failures -gt 0) {
     exit 1
 }
 Write-Host 'All tunnel command checks passed'
+# Explicit: the last child run exits 1 on purpose, and CI reads $LASTEXITCODE.
+exit 0
