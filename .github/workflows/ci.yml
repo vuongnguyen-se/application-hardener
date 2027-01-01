@@ -132,6 +132,60 @@ jobs:
       - name: Playbook syntax check
         run: ansible-playbook --syntax-check -i inventory.example site.yml
 
+  # The runner is a fresh Ubuntu 24.04 VM with real systemd, so the role runs on it for
+  # real: twice, the second run must change nothing, then the host is checked from outside
+  # the role. Let's Encrypt needs public DNS, so this run uses tls_mode=existing with a
+  # throwaway self-signed certificate; the runner is discarded afterwards.
+  ansible-apply:
+    name: ansible-apply (role on a fresh Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ansible
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ansible-core and the collection
+        run: |
+          python -m pip install --quiet "ansible-core==2.19.15"
+          ansible-galaxy collection install "git+https://github.com/ansible-collections/community.general.git,11.4.10"
+      # sshd turns passwords off, so the role refuses to run unless the SSH user has a key.
+      - name: Throwaway SSH key and certificate, local inventory
+        run: |
+          install -d -m 700 ~/.ssh
+          ssh-keygen -q -t ed25519 -N "" -C ci-throwaway -f "$RUNNER_TEMP/ci_key"
+          cat "$RUNNER_TEMP/ci_key.pub" >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          sudo install -d -m 755 /etc/ssl/aegis
+          sudo openssl req -x509 -nodes -days 2 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+            -subj "/CN=aegis.test" -addext "subjectAltName=DNS:aegis.test" \
+            -keyout /etc/ssl/aegis/aegis.test.key -out /etc/ssl/aegis/aegis.test.crt
+          sudo chmod 600 /etc/ssl/aegis/aegis.test.key
+          cat > "$RUNNER_TEMP/inventory.yml" <<EOF
+          web:
+            hosts:
+              runner:
+                ansible_connection: local
+                ansible_python_interpreter: /usr/bin/python3
+            vars:
+              domain: aegis.test
+              tls_mode: existing
+              tls_certificate: /etc/ssl/aegis/aegis.test.crt
+              tls_certificate_key: /etc/ssl/aegis/aegis.test.key
+              ssh_allow_users: ["$USER"]
+          EOF
+      - name: First run
+        run: ansible-playbook -i "$RUNNER_TEMP/inventory.yml" site.yml
+      - name: Second run changes nothing
+        run: |
+          ansible-playbook -i "$RUNNER_TEMP/inventory.yml" site.yml | tee "$RUNNER_TEMP/second.log"
+          grep -qE 'changed=0 +unreachable=0 +failed=0' "$RUNNER_TEMP/second.log"
+      - name: Check the host from outside the role
+        run: tests/check-host.sh aegis.test "$USER" "$RUNNER_TEMP/ci_key"
+
   secrets:
     name: secrets (gitleaks)
     runs-on: ubuntu-24.04
@@ -269,7 +323,7 @@ jobs:
 
   weekly-report:
     name: weekly-report (issue on failure)
-    needs: [lint-docker, lint-nginx, lint-sh, lint-py, test-audit, windows-ps, ansible, secrets, misconfig, smoke, fresh-clone]
+    needs: [lint-docker, lint-nginx, lint-sh, lint-py, test-audit, windows-ps, ansible, ansible-apply, secrets, misconfig, smoke, fresh-clone]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5

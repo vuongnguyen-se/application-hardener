@@ -96,6 +96,7 @@ Paste into every PR (also in `.github/pull_request_template.md`):
 | `lint-docker`, `lint-nginx`, `lint-sh`, `lint-py` | yes | hadolint, `nginx -t` on both configs, shellcheck, Python compile |
 | `test-audit` | yes | Audit unit tests |
 | `ansible` | yes | Lint the role and check the playbook syntax |
+| `ansible-apply` | yes | Runs the role on the fresh Ubuntu 24.04 runner twice (the second run must change nothing), then checks the host from outside with [`ansible/tests/check-host.sh`](../ansible/tests/check-host.sh) |
 | `secrets`, `misconfig` | yes | gitleaks on the full history; trivy config, failing on HIGH/CRITICAL |
 | `smoke` | yes | Starts the stack, runs the audit (must be PASS 34/34), then the baseline vs hardened evidence |
 | `images` | no | trivy image scan, report only |

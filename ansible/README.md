@@ -81,7 +81,14 @@ tuning on a real host, which this repository doesn't have yet.
 - **Lint and syntax, on every pull request:** CI job `ansible` runs `ansible-lint`
   (production profile) and `ansible-playbook --syntax-check`. One rule is skipped in
   `.ansible-lint`, with the reason written next to it.
-- **A full run on a fresh Ubuntu 24.04.5 VM** (a GitHub-hosted runner with real systemd).
+- **A full run on every pull request:** CI job `ansible-apply` runs the role on a fresh
+  GitHub-hosted Ubuntu 24.04 runner (real systemd) with `tls_mode=existing` and a throwaway
+  self-signed certificate for `aegis.test`. The job fails unless the second run reports
+  `changed=0` and every check in [`tests/check-host.sh`](tests/check-host.sh) passes. Those
+  checks cover the HTTP, TLS, SSH, ufw and fail2ban results listed below, seen from outside
+  the role.
+- **The first full run, by hand on 26 Dec 2026**, on the same kind of runner (Ubuntu 24.04.5),
+  also covered a test ban and `fail2ban-regex`, which the CI job does not repeat.
   The run used `tls_mode=existing` and a self-signed certificate for `aegis.test`.
   - First run: 26 changes, 0 failures.
   - **Second run: `changed=0`.** A third run with `--check --diff` also reported `changed=0`.
@@ -96,5 +103,5 @@ tuning on a real host, which this repository doesn't have yet.
   - ufw is active with deny incoming.
   - Both jails run. A test ban adds a ufw `REJECT` rule, and unbanning removes it.
   - `fail2ban-regex` matches exactly the 405 and scanner-path lines.
-  - This was a CI runner, not an internet-facing VPS. The Let's Encrypt path and a run over
-    SSH against a real VPS are still to do (see `docs/VPS.md`).
+- Both are CI runners, not an internet-facing VPS. The Let's Encrypt path and a run over SSH
+  against a real VPS are not tested; this lab project does not plan a VPS (see `docs/VPS.md`).
