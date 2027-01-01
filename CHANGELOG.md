@@ -2,24 +2,22 @@
 
 ## [Unreleased]
 
-### Added
-
-- An optional Cloudflare Tunnel that makes the edge reachable from the internet
-  without opening a port. The edge counts each visitor by their own address. See
-  the [tunnel guide](docs/TUNNEL.md).
-
 ### Deferred
 
 - Real-VPS idempotence run of the Ansible role over SSH. The Ubuntu runner used
   an existing lab certificate. Public DNS, Let's Encrypt issuance and renewal
   still need verification on a real VPS. See the [VPS guide](docs/VPS.md).
 
-## [0.1.0] - 2026-12-26
+## [0.1.0] - 2027-01-01
 
 ### Added
 
-- A loopback-only Docker lab with an Nginx HTTPS edge, a private Node.js API
-  and a key-only SSH bastion with fail2ban.
+- A Docker lab with an Nginx HTTPS edge, a private Node.js API and a key-only
+  SSH bastion with fail2ban. Published ports bind to loopback by default.
+- An optional [Cloudflare Tunnel](docs/TUNNEL.md) for public access to the edge
+  without opening an inbound port. The edge counts each visitor by their own
+  address. The quick tunnel was tested. A named tunnel on a real domain still
+  needs verification.
 - A 34-check audit and a baseline comparison with JSON and Markdown reports.
   The [three-minute demo](docs/DEMO.md) shows how to reproduce the comparison.
 - A traffic report, certificate and audit status, and an optional Loki, Alloy
