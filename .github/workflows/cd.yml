@@ -94,6 +94,7 @@ jobs:
       - name: Block on fixable HIGH/CRITICAL CVEs
         run: |
           mkdir -p "$RUNNER_TEMP/trivy-cache"
+          blocked=""
           for svc in edge app bastion; do
             echo "=== aegis-$svc ==="
             docker run --rm \
@@ -101,8 +102,12 @@ jobs:
               -v "$RUNNER_TEMP/trivy-cache:/root/.cache" \
               aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
               image --no-progress --input "/scan/aegis-$svc.tar" \
-              --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+              --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 || blocked="$blocked aegis-$svc"
           done
+          if [ -n "$blocked" ]; then
+            echo "::error::Fixable HIGH/CRITICAL CVEs in:$blocked"
+            exit 1
+          fi
 
       - name: Log in to ghcr.io
         if: env.MODE == 'release'
@@ -150,7 +155,8 @@ jobs:
           python3 scripts/audit-verdict-gate.py reports/after.json
       - name: Container logs on failure
         if: failure()
-        run: docker compose logs --tail=100
+        # compose.yaml requires API_TOKEN even to read logs; it is unset if an earlier step failed.
+        run: API_TOKEN="${API_TOKEN:-unset}" docker compose logs --tail=100
 
       - uses: sigstore/cosign-installer@v3
         if: env.MODE == 'release'
