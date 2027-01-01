@@ -1,0 +1,16 @@
+# Run the published images instead of building them here. Layered on compose.yaml:
+# it changes only where each image comes from; every hardening setting stays in
+# compose.yaml. The CD workflow (.github/workflows/cd.yml) builds these images,
+# audits them at 100/100, signs them with cosign and attaches SBOM and provenance.
+#
+#   make up-release                      (Linux/WSL)
+#   .\aegis.ps1 up-release               (Windows)
+#
+# AEGIS_VERSION picks the release (for example v0.1.1); it defaults to latest.
+services:
+  edge:
+    image: "ghcr.io/vuongnguyen-se/aegis-edge:${AEGIS_VERSION:-latest}"
+  app:
+    image: "ghcr.io/vuongnguyen-se/aegis-app:${AEGIS_VERSION:-latest}"
+  bastion:
+    image: "ghcr.io/vuongnguyen-se/aegis-bastion:${AEGIS_VERSION:-latest}"

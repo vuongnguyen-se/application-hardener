@@ -108,6 +108,35 @@ quickstart at the triggering commit must pass all 34 checks. If a blocking job f
 `weekly-report` job opens an issue titled **Weekly CI run failed**, or comments on it if one is
 already open. Fix the cause, re-run the workflow by hand, and close the issue once it is green.
 
+## Releases (CD)
+
+Releases are fully automatic: nobody creates a tag or presses a release button.
+
+1. Dev B opens a pull request that turns `## [Unreleased]` in `CHANGELOG.md` into a version
+   heading, `## [x.y.z] - yyyy-mm-dd`, and Dev A reviews it as usual.
+2. On the merge, `.github/workflows/cd.yml` sees a version whose tag `vx.y.z` does not exist and
+   runs the release job:
+   - it builds the edge, app and bastion images and stops on a HIGH/CRITICAL CVE that already
+     has a fix;
+   - it pushes them to `ghcr.io/vuongnguyen-se/aegis-{edge,app,bastion}` under the commit SHA,
+     with an SBOM and SLSA provenance attached;
+   - it pulls them back through `compose.release.yaml`, starts the stack and runs the audit,
+     which must be PASS 34/34;
+   - only then does it tag the images `vx.y.z` and `latest` and sign them with cosign (keyless,
+     the workflow's GitHub identity);
+   - it creates the tag and the GitHub release. The notes are the CHANGELOG section, plus the
+     image digests and the `cosign verify` command. The audit report is attached.
+3. If the job fails, nothing is tagged or released. Fix the cause in a pull request, or re-run
+   the workflow from the Actions tab once the cause is gone.
+
+A merge that adds no new version runs only the `plan` job, which does nothing. Pull requests that
+change `cd.yml` or `compose.release.yaml` get a dry run: build, scan, start from the local images
+and audit, with nothing pushed.
+
+`make up-release` / `.\aegis.ps1 up-release` runs the published images instead of building them;
+`AEGIS_VERSION` (in `.env` or the shell) picks the release and defaults to `latest`.
+`audit/test_release_compose.py` checks that `compose.release.yaml` changes only the images.
+
 ## Working on Windows
 
 - `aegis.ps1` is the main CLI and must run on Windows PowerShell 5.1 (no `?:`, `??`, `&&`).
