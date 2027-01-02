@@ -4,11 +4,11 @@ How to apply [`ansible/roles/hardened_web`](../ansible/README.md) to a fresh Ubu
 the same controls as the lab edge, on a real server with a real domain and a Let's Encrypt
 certificate.
 
-**Status:** the role is linted in CI and was run end to end on a fresh Ubuntu 24.04 VM, a
-GitHub runner (results in [`ansible/README.md`](../ansible/README.md#how-it-was-checked)). It
-has **not yet been run over SSH against an internet-facing VPS**, and the Let's Encrypt path
-is untested, because the project has no VPS. That run is a deferred follow-up. Until it's done,
-treat these steps as reviewed but not proven on a VPS.
+**Status:** the role is linted in CI, and CI job `ansible-apply` runs it end to end on a fresh
+Ubuntu 24.04 GitHub runner on every pull request (details in
+[`ansible/README.md`](../ansible/README.md#how-it-was-checked)). It has **not been run over SSH
+against an internet-facing VPS**, and the Let's Encrypt path is untested: this is a lab project
+and does not plan a VPS. Treat these steps as reviewed but not proven on a VPS.
 
 > **Before you change SSH or the firewall, open the provider's web console** (also called
 > serial console, VNC or recovery console) and log in there once. If a mistake locks you out
@@ -148,7 +148,9 @@ a public port, fail2ban bans through ufw won't stop traffic to it either. Use a 
 | nginx won't reload | The role runs `nginx -t` before every reload; run it by hand to see the line. The site config is `/etc/nginx/conf.d/aegis.conf` |
 | Want to undo the sandbox | Delete `/etc/systemd/system/nginx.service.d/aegis-hardening.conf`, then `sudo systemctl daemon-reload && sudo systemctl restart nginx` |
 
-## Still to do
+## Not covered
+
+These need a real VPS, which this lab project does not plan:
 
 - Run the role against a real VPS with `tls_mode=letsencrypt`, then record the recap of both
   runs (`changed=0` on the second) in [`ansible/README.md`](../ansible/README.md).
