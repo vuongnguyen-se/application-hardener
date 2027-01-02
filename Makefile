@@ -6,13 +6,15 @@ DC := docker compose -f $(COMPOSE_FILE)
 DC_OBS := docker compose -f compose.observability.yaml
 # Optional Cloudflare Tunnel: layered on compose.yaml, same project (aegis).
 DC_TUNNEL := $(DC) -f compose.tunnel.yaml --profile tunnel --profile tunnel-quick
+# Published images from ghcr.io (compose.release.yaml): same project (aegis), no build.
+DC_RELEASE := $(DC) -f compose.release.yaml
 # $(call gen_certs,<flags>): run pki/gen-certs.sh in alpine (host needs no openssl).
 gen_certs = docker run --rm -v "$(CURDIR)/pki:/pki" alpine:3.24 sh -c "apk add --no-cache openssl >/dev/null && sh /pki/gen-certs.sh $(1)"
 
 ENV_FILE := .env
 PYTHON ?= python3
 
-.PHONY: help certs check-https-port pki-dir pki-ready prepare up down ps logs restart status config reset keys audit baseline audit\:baseline evidence traffic obs-up obs-down obs-status tunnel-quick tunnel-up tunnel-down tunnel-status
+.PHONY: help certs check-https-port pki-dir pki-ready prepare up up-release down ps logs restart status config reset keys audit baseline audit\:baseline evidence traffic obs-up obs-down obs-status tunnel-quick tunnel-up tunnel-down tunnel-status
 
 ## help: list targets
 help:
@@ -49,6 +51,12 @@ prepare: check-https-port pki-ready keys
 up: prepare
 	$(DC) up -d --build
 	$(DC) ps
+
+## up-release: start the stack from the published, signed images (AEGIS_VERSION=v0.1.1; default latest)
+up-release: prepare
+	$(DC_RELEASE) pull edge app bastion
+	$(DC_RELEASE) up -d --no-build
+	$(DC_RELEASE) ps
 
 ## down: stop and remove containers and networks (volumes kept)
 down:

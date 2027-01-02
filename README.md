@@ -52,6 +52,12 @@ make status
 `.\aegis.ps1 down` / `make down` stops it; `help` lists every command. If script execution is
 blocked by policy: `powershell -ExecutionPolicy Bypass -File .\aegis.ps1 up`.
 
+**Published images.** From the first release after v0.1.0, every release publishes the edge, app
+and bastion images to ghcr.io. Each image is audited at 34/34 and signed with cosign, and carries
+an SBOM and build provenance. `.\aegis.ps1 up-release` / `make up-release` pulls them instead of
+building locally. Set `AEGIS_VERSION=v0.1.1` (in `.env` or the shell) to pin a release; the
+default is `latest`. How releases are made: [docs/CONTRIBUTING.md](./docs/CONTRIBUTING.md#releases-cd).
+
 Upgrading a stack created before the internal network used the `isolated` gateway mode:
 recreate its networks with `down` then `up` in a maintenance window. This restarts the app and
 discards its in-memory items.

@@ -1,0 +1,222 @@
+# Continuous delivery: every release is built, scanned, audited, signed and published
+# here, with no manual step. A release starts when a merge to main adds a new version
+# heading to CHANGELOG.md ("## [x.y.z] - yyyy-mm-dd") whose tag vx.y.z does not exist yet.
+# The release job then:
+#   1. builds the edge, app and bastion images and stops on a fixable HIGH/CRITICAL CVE;
+#   2. pushes them to ghcr.io under the commit SHA, with SBOM and provenance attached;
+#   3. pulls them back through compose.release.yaml and audits the running stack (34/34);
+#   4. only then tags them with the version and latest, and signs them with cosign;
+#   5. creates the tag and the GitHub release, with the audit report and image digests.
+# Pull requests that change this file or compose.release.yaml, and manual runs on any
+# branch but main, do steps 1 and 3 on local images only: nothing is pushed or released.
+name: cd
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: [.github/workflows/cd.yml, compose.release.yaml]
+  # Retry a release that failed: same rules as a push to main.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io/vuongnguyen-se
+
+jobs:
+  plan:
+    name: plan (release, dry run or nothing)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      mode: ${{ steps.plan.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the newest released version from CHANGELOG.md
+        id: plan
+        run: |
+          version=$(sed -nE 's/^## \[([0-9]+\.[0-9]+\.[0-9]+)\] - [0-9]{4}-[0-9]{2}-[0-9]{2}.*/\1/p' CHANGELOG.md | head -n1)
+          if [ -z "$version" ]; then
+            echo "CHANGELOG.md has no '## [x.y.z] - yyyy-mm-dd' heading"
+            exit 1
+          fi
+          tag="v$version"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$GITHUB_REF" != refs/heads/main ]; then
+            mode=dry-run
+          elif git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            mode=none
+          else
+            mode=release
+          fi
+          echo "Newest version in CHANGELOG.md: $tag -> $mode"
+          { echo "tag=$tag"; echo "mode=$mode"; } >> "$GITHUB_OUTPUT"
+
+  release:
+    name: release (build, scan, audit, sign, publish)
+    needs: plan
+    if: needs.plan.outputs.mode != 'none'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # create the tag and the release
+      packages: write # push to ghcr.io
+      id-token: write # cosign keyless signing with the workflow's identity
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      MODE: ${{ needs.plan.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Image names for this run
+        run: |
+          echo "AEGIS_VERSION=sha-${GITHUB_SHA::12}" >> "$GITHUB_ENV"
+          echo "SOURCE=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" >> "$GITHUB_ENV"
+
+      - name: Build the images
+        run: |
+          mkdir -p "$RUNNER_TEMP/images"
+          for svc in edge app bastion; do
+            docker buildx build --load \
+              --label "org.opencontainers.image.source=$SOURCE" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              -t "$REGISTRY/aegis-$svc:$AEGIS_VERSION" "$svc"
+            docker save -o "$RUNNER_TEMP/images/aegis-$svc.tar" "$REGISTRY/aegis-$svc:$AEGIS_VERSION"
+          done
+      # Unlike the advisory scan in CI, this one blocks: a release never ships a
+      # HIGH/CRITICAL CVE that already has a fix.
+      - name: Block on fixable HIGH/CRITICAL CVEs
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy-cache"
+          blocked=""
+          for svc in edge app bastion; do
+            echo "=== aegis-$svc ==="
+            docker run --rm \
+              -v "$RUNNER_TEMP/images:/scan:ro" \
+              -v "$RUNNER_TEMP/trivy-cache:/root/.cache" \
+              aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+              image --no-progress --input "/scan/aegis-$svc.tar" \
+              --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 || blocked="$blocked aegis-$svc"
+          done
+          if [ -n "$blocked" ]; then
+            echo "::error::Fixable HIGH/CRITICAL CVEs in:$blocked"
+            exit 1
+          fi
+
+      - name: Log in to ghcr.io
+        if: env.MODE == 'release'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # Same build as above (from the builder cache), pushed with an SBOM and
+      # SLSA provenance attached to each image.
+      - name: Push under the commit SHA, with SBOM and provenance
+        if: env.MODE == 'release'
+        run: |
+          : > "$RUNNER_TEMP/digests.txt"
+          for svc in edge app bastion; do
+            docker buildx build --push --sbom=true --provenance=mode=max \
+              --label "org.opencontainers.image.source=$SOURCE" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --metadata-file "$RUNNER_TEMP/meta-$svc.json" \
+              -t "$REGISTRY/aegis-$svc:$AEGIS_VERSION" "$svc"
+            digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/meta-$svc.json")
+            echo "$REGISTRY/aegis-$svc@$digest" >> "$RUNNER_TEMP/digests.txt"
+          done
+          cat "$RUNNER_TEMP/digests.txt"
+          # Drop the local copies, so the audit below runs what the registry serves.
+          docker image rm "$REGISTRY/aegis-edge:$AEGIS_VERSION" "$REGISTRY/aegis-app:$AEGIS_VERSION" \
+            "$REGISTRY/aegis-bastion:$AEGIS_VERSION"
+
+      - name: Throwaway API token for this run
+        run: |
+          token="$(openssl rand -hex 32)"
+          echo "::add-mask::$token"
+          echo "API_TOKEN=$token" >> "$GITHUB_ENV"
+      - name: Start the stack from the images (no build)
+        run: |
+          rm -f reports/after.json reports/after.md
+          make prepare
+          release=(docker compose -f compose.yaml -f compose.release.yaml)
+          if [ "$MODE" = release ]; then "${release[@]}" pull edge app bastion; fi
+          "${release[@]}" up -d --no-build --wait --wait-timeout 120
+          "${release[@]}" ps
+      - name: Audit the running stack
+        run: |
+          python3 audit/aegis_audit.py --no-fail
+          python3 scripts/audit-verdict-gate.py reports/after.json
+      - name: Container logs on failure
+        if: failure()
+        # compose.yaml requires API_TOKEN even to read logs; it is unset if an earlier step failed.
+        run: API_TOKEN="${API_TOKEN:-unset}" docker compose logs --tail=100
+
+      - uses: sigstore/cosign-installer@v3
+        if: env.MODE == 'release'
+      - name: Tag with the version and latest, then sign
+        if: env.MODE == 'release'
+        run: |
+          identity="$SOURCE/.github/workflows/cd.yml@refs/heads/main"
+          while read -r ref; do
+            name="${ref%@*}"
+            docker buildx imagetools create -t "$name:$TAG" -t "$name:latest" "$ref"
+            cosign sign --yes "$ref"
+            cosign verify "$ref" --certificate-identity "$identity" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+            echo "signed and verified: $ref"
+          done < "$RUNNER_TEMP/digests.txt"
+
+      - name: Create the tag and the release
+        if: env.MODE == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${TAG#v}"
+          notes="$RUNNER_TEMP/notes.md"
+          # The CHANGELOG section for this version, without its heading.
+          awk -v v="$version" '
+            index($0, "## [" v "]") == 1 { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md > "$notes"
+          identity="$SOURCE/.github/workflows/cd.yml@refs/heads/main"
+          {
+            echo
+            echo "## Images"
+            echo
+            echo "Built, audited at 34/34 and signed by the cd workflow at ${GITHUB_SHA::12}."
+            echo "Run them with \`AEGIS_VERSION=$TAG make up-release\` (Windows: \`.\\aegis.ps1 up-release\`)."
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/digests.txt"
+            echo '```'
+            echo
+            echo "Check a signature:"
+            echo
+            echo '```sh'
+            echo "cosign verify $REGISTRY/aegis-edge:$TAG \\"
+            echo "  --certificate-identity $identity \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo '```'
+          } >> "$notes"
+          cp "$RUNNER_TEMP/digests.txt" images.txt
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Aegis $TAG" \
+            --notes-file "$notes" reports/after.json reports/after.md images.txt
+
+      - name: Upload the audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cd-audit-report
+          path: |
+            reports/after.json
+            reports/after.md
+          if-no-files-found: warn
+          retention-days: 14

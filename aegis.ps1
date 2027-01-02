@@ -14,7 +14,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'certs', 'up', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'keys', 'ssh', 'brute', 'unban', 'audit', 'audit:baseline', 'baseline', 'evidence', 'traffic', 'obs-up', 'obs-down', 'obs-status', 'tunnel-quick', 'tunnel-up', 'tunnel-down', 'tunnel-status')]
+    [ValidateSet('help', 'certs', 'up', 'up-release', 'down', 'ps', 'logs', 'restart', 'status', 'reset', 'config', 'keys', 'ssh', 'brute', 'unban', 'audit', 'audit:baseline', 'baseline', 'evidence', 'traffic', 'obs-up', 'obs-down', 'obs-status', 'tunnel-quick', 'tunnel-up', 'tunnel-down', 'tunnel-status')]
     [string]$Command = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -29,6 +29,7 @@ $ComposeFile = Join-Path $Root 'compose.yaml'
 $EnvFile = Join-Path $Root '.env'
 $ObsFile = Join-Path $Root 'compose.observability.yaml'
 $TunnelFile = Join-Path $Root 'compose.tunnel.yaml'
+$ReleaseFile = Join-Path $Root 'compose.release.yaml'
 
 function Write-Step {
     param([string]$Message)
@@ -77,6 +78,16 @@ function Invoke-ObsCompose {
     & docker compose -f $ObsFile @ComposeArgs
     if ($LASTEXITCODE -ne 0) {
         Fail ("docker compose (obs) {0} failed (exit {1})" -f ($ComposeArgs -join ' '), $LASTEXITCODE)
+    }
+}
+
+# The published images (compose.release.yaml) are layered on compose.yaml (same project).
+function Invoke-ReleaseCompose {
+    param([string[]]$ComposeArgs)
+    $ErrorActionPreference = 'Continue'
+    & docker compose -f $ComposeFile -f $ReleaseFile @ComposeArgs
+    if ($LASTEXITCODE -ne 0) {
+        Fail ("docker compose (release) {0} failed (exit {1})" -f ($ComposeArgs -join ' '), $LASTEXITCODE)
     }
 }
 
@@ -429,6 +440,7 @@ Usage: .\aegis.ps1 <command> [args]
 Commands:
   certs     Generate the lab CA + edge TLS certificate in pki/out (add --force to rotate the leaf)
   up        Build and start the stack in the background
+  up-release  Start the stack from the published, signed images (set AEGIS_VERSION, default latest)
   down      Stop and remove containers and networks (volumes kept)
   ps        Show container status
   logs      Follow logs (optional service: edge | app | bastion)
@@ -516,6 +528,15 @@ switch ($Command) {
         Write-Step 'Starting Aegis (build + detach)'
         Invoke-Compose @('up', '-d', '--build')
         Invoke-Compose @('ps')
+    }
+    'up-release' {
+        Assert-Docker
+        Assert-Env
+        Invoke-Prerequisites
+        Write-Step 'Starting Aegis from the published images (pull, no build)'
+        Invoke-ReleaseCompose @('pull', 'edge', 'app', 'bastion')
+        Invoke-ReleaseCompose @('up', '-d', '--no-build')
+        Invoke-ReleaseCompose @('ps')
     }
     'down' {
         Assert-Docker

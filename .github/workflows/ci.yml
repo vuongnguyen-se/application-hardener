@@ -78,8 +78,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Byte-compile every audit module
-        run: python -m compileall -q audit
+      - name: Byte-compile every audit module and Python script
+        run: python -m compileall -q audit scripts
 
   test-audit:
     name: test-audit (unit tests)
@@ -234,17 +234,7 @@ jobs:
       - name: Audit the running stack (report first, verdict next step)
         run: python3 audit/aegis_audit.py --no-fail
       - name: Verdict gate (PASS with no failed checks)
-        run: |
-          python3 - <<'EOF'
-          import json, sys
-          report = json.load(open("reports/after.json", encoding="utf-8"))
-          summary = report["summary"]
-          failed = [c["id"] for c in report["results"] if c["status"] != "pass"]
-          if len({c["id"] for c in report["results"]}) != 34:
-              sys.exit("Expected 34 distinct audit checks")
-          print(f"verdict={summary['verdict']} score={summary['score']} not passing={failed or 'none'}")
-          sys.exit(0 if summary["verdict"] == "PASS" and not failed else 1)
-          EOF
+        run: python3 scripts/audit-verdict-gate.py reports/after.json
       - name: Upload the audit report
         if: always()
         uses: actions/upload-artifact@v4
